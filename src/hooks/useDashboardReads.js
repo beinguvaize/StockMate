@@ -225,9 +225,9 @@ export const ASK_MS = 5_000;
  * empty copy, which a retry puts back first, is never taken for "none" unless
  * the server said none. A shop that is not local-first has `loading` and
  * `freshness` to go by. The desktop app is always 'answered': it works from its
- * own copy, as before.
+ * own copy, as before. (`desktop: true` asks there too: useDeskOwedKnown.)
  */
-export function useListAnswer(table, tenantId, rows, { loading = false, freshness = null, online = true } = {}) {
+export function useListAnswer(table, tenantId, rows, { loading = false, freshness = null, online = true, desktop = false } = {}) {
   const key = listKey(table, tenantId);
   const read = useSyncExternalStore(onListRead, () => listRead(key), () => listRead(key));
   const [atOpen] = useState(read);            // an earlier visit's answer says nothing now
@@ -265,7 +265,7 @@ export function useListAnswer(table, tenantId, rows, { loading = false, freshnes
     return () => clearTimeout(t);
   }, [askKey]);
 
-  if (isElectron()) return 'answered';
+  if (isElectron() && !desktop) return 'answered';
   if (!localFirstEnabled()) {
     if (freshness?.error) return 'failed';
     return loading || freshness?.savedCopy ? 'waiting' : 'answered';

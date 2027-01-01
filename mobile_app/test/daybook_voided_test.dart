@@ -28,7 +28,7 @@ DayBookLedger day({
       isLocked: false,
       rec: null,
       hasOpening: true,
-      prevClosing: null,
+      purchaseLedger: const [],
       sales: sales,
       expenses: const [],
       collections: const [],
@@ -122,10 +122,10 @@ void main() {
           httpClient: MockClient((req) async {
         seen.add(req);
         final table = req.url.pathSegments.last;
-        final asksVoided = req.url.queryParameters['paymentStatus'] == 'eq.VOIDED';
+        final asksVoided = req.url.queryParameters.containsKey('or');
         if (asksVoided && fail) return http.Response('{"message":"x"}', 400, request: req);
         final body = table == 'account_transactions'
-            ? [row('T1', 'SAL-OLD', 300, 'Collection on sale')]
+            ? [{...row('T1', 'SAL-OLD', 300, 'Collection on sale'), 'ref_type': 'SALE'}]
             : asksVoided
                 ? [{'id': 'SAL-OLD'}]
                 : <Map<String, dynamic>>[];
@@ -143,11 +143,12 @@ void main() {
       expect(l.entries.single.voided, true);
       expect(seen.every((r) => r.method == 'GET'), true);
       final q = seen
-          .where((r) => r.url.queryParameters['paymentStatus'] == 'eq.VOIDED')
+          .where((r) => r.url.queryParameters.containsKey('or'))
           .single
           .url
           .queryParameters;
       expect([q['select'], q['tenant_id'], q['id']], ['id', 'eq.t1', 'in.("SAL-OLD")']);
+      expect(q['or'], '(voided_at.not.is.null,status.eq.VOIDED,paymentStatus.eq.VOIDED)');
     });
 
     test('a failed read leaves the day as it was, unmarked', () async {

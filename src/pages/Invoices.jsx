@@ -155,7 +155,7 @@ const Invoices = () => {
     const client = clientOf(inv);
     const status = resolveInvoiceStatus(inv);
     const out    = invoiceOutstanding(inv);
-    const unpaid = status !== 'PAID';
+    const unpaid = status !== 'PAID' && status !== 'CANCELLED';
     // Saved on this device, not on the server yet (lib/waitingInvoice): no
     // number, and only Duplicate, until the sync.
     const waiting = isWaitingInvoice(inv);
@@ -204,7 +204,7 @@ const Invoices = () => {
                   </MenuItem>
                 )}
                 <MenuItem icon={Printer} onClick={() => { close(); openPrint(inv); }}>View and print</MenuItem>
-                <MenuItem icon={Share2} onClick={() => { close(); shareToWhatsApp(inv, client, businessProfile); }}>Share on WhatsApp</MenuItem>
+                {status !== 'CANCELLED' && <MenuItem icon={Share2} onClick={() => { close(); shareToWhatsApp(inv, client, businessProfile); }}>Share on WhatsApp</MenuItem>}
                 {unpaid && (
                   <MenuItem icon={BellRing} title="Send payment reminder (SMS/WhatsApp)" onClick={() => { close(); actions.remind(inv, client); }}>
                     Send payment reminder

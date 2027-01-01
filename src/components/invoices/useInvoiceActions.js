@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { supabase } from '../../lib/supabase';
 import { sendPaymentReminder } from '../../lib/reminders';
 import { formatCurrency } from '../../lib/utils';
+import { billShortfall, clientShortfall } from '../../lib/paymentShortfall';
 import { classifyWrite, withStatus } from '../../lib/serverReach';
 import { takeRepeat } from '../../lib/invoicePayment';
 import { RECORD_AGAIN, bookedText } from '../../lib/clientPaymentCheck';
@@ -35,7 +36,12 @@ export function useInvoiceActions({ recordInvoicePayment, enqueueIrn, refetch, b
       say(`The earlier payment of ${formatCurrency(before.amount)} had already been saved${before.deleted ? ' and has been deleted since' : ''}, nothing more was recorded on ${where}. ${before.deleted ? 'If it is still needed, record it again now.' : `${RECORD_AGAIN}${bookedText(way)}`}`, 'info', 0);
       return { ok: true, repeat: true };
     }
-    say(res?.queued
+    // Less than typed went on this bill: said in full, and it stays until closed.
+    const short = Array.isArray(res?.answer?.on_bills) || (res?.answer?.duplicate && !res.answer.sale_id)
+      ? clientShortfall(res.answer, amt, inv.sale_id, where)
+      : billShortfall(res?.answer, amt, { paid: inv.paid_amount, total: inv.grand_total });
+    if (short) say(short, 'error', 0);
+    else say(res?.queued
       ? `Payment of ${formatCurrency(amt)} saved on ${where}. It goes to the server with the next sync.`
       : `Payment of ${formatCurrency(amt)} recorded on ${where}`, 'success');
     return { ok: true, queued: !!res?.queued };

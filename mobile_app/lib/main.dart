@@ -50,6 +50,11 @@ final syncServiceProvider = Provider<SyncService>((ref) {
   return svc;
 });
 
+/// What a second copy of the Android screen runs before it closes itself
+/// (MainActivity.kt): nothing.
+@pragma('vm:entry-point')
+void secondCopy() {}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -135,7 +140,7 @@ class _LedgrAppState extends ConsumerState<LedgrApp> with WidgetsBindingObserver
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Ledgr ERP',
+      title: 'bookledger',
       debugShowCheckedModeBanner: false,
       // WebPrintService mounts offscreen WebView via this navigator's overlay.
       navigatorKey: appNavigatorKey,

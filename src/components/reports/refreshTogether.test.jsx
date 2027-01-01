@@ -1,6 +1,11 @@
 import React, { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMiniDom } from '../../test/miniDom';
+import { pinClock } from '../../test/pinClock.js';
+
+// In January "This Month" and "This Year" are the same days: choosing one reads
+// nothing again. The day here is in December.
+pinClock();
 
 /**
  * After "Sync now" an open report changes all its figures in one swap: a slow read

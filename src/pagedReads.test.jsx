@@ -155,4 +155,13 @@ describe('every row, past one answer', () => {
     const out = await hook(() => useOperations('t1'));
     expect(out.value.deliveryInvoices).toHaveLength(MANY);
   });
+
+  it('a cancelled invoice is not a delivery', async () => {
+    const [a, b, c] = rows({ delivery_required: true, delivery_status: 'PENDING', status: 'ISSUED' });
+    serve({ invoices: [a, { ...b, status: 'CANCELLED' }, { ...c, status: 'CANCELLED', delivery_status: 'IN_TRANSIT' }] });
+    const { useOperations } = await import('./hooks/useOperations');
+    const out = await hook(() => useOperations('t1'));
+    expect(out.value.deliveryInvoices.map((i) => i.id)).toEqual([a.id]);
+    expect(pg.requests.find((q) => q.table === 'invoices').url).toMatch(/payment_status(,|%2C)status(,|%2C)/);
+  });
 });

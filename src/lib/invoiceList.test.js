@@ -27,6 +27,27 @@ describe('status, as the page always decided it', () => {
   });
 });
 
+describe('an invoice whose bill was voided', () => {
+  const gone = (o) => inv({ status: 'CANCELLED', due_date: '2026-11-01', ...o });
+  it('is not due, not overdue and not collectable', () => {
+    for (const g of [gone({}), gone({ payment_status: 'PARTIAL', paid_amount: 400 }), gone({ status: 'VOIDED' })]) {
+      expect(resolveInvoiceStatus(g, NOW)).toBe('CANCELLED');
+      expect(invoiceOutstanding(g)).toBe(0);
+      expect(paymentCheck(g, '100').ok).toBe(false);
+    }
+    expect(STATUS_LABEL.CANCELLED).toBe('Cancelled');
+  });
+  it('is in no unpaid or overdue figure, nor billed or counted; the list still has it', () => {
+    const s = summarizeInvoices([inv({}), gone({})], () => true, NOW);
+    expect([s.unpaidCt, s.unpaidAmt, s.overdue, s.overdueCt]).toEqual([1, 1000, 0, 0]);
+    expect([s.revenue, s.count, s.allCt]).toEqual([1000, 1, 2]);
+  });
+  it('one that was paid reads Cancelled, and a live one is as before', () => {
+    expect(resolveInvoiceStatus(gone({ payment_status: 'PAID' }), NOW)).toBe('CANCELLED');
+    expect(resolveInvoiceStatus(inv({ status: 'ISSUED', due_date: '2026-11-01' }), NOW)).toBe('OVERDUE');
+  });
+});
+
 describe('date windows', () => {
   it('today, 7 and 30 days, custom', () => {
     const a = inv({ invoice_date: '2026-11-27' });

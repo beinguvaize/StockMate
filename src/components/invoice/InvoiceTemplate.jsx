@@ -17,6 +17,7 @@ import {
 import { formatINR, amountToWords } from '../../lib/gstEngine';
 import { INVOICE_LAYOUTS, DEFAULT_DOC_TEXTS, DEFAULT_INV_OPTS, Editable, CustomFields } from './invoiceLayouts';
 import { formatDate, formatTime } from '../../lib/utils';
+import { isCancelledInvoice } from '../../lib/invoiceList';
 import { QRCodeSVG } from 'qrcode.react';
 import BillBarcode from './BillBarcode';
 import InvoiceModel from './invoiceModels';
@@ -122,7 +123,9 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
     ? { ...DEFAULT_DOC_TEXTS, ...textsOverride }
     : { ...DEFAULT_DOC_TEXTS, ...older.texts };
 
-  const invOpts = { ...DEFAULT_INV_OPTS, ...older.opts, ...(optsOverride || {}) };
+  // A cancelled invoice asks for no money: no due date, balance, pay QR, UPI or bank details.
+  const cancelled = isCancelledInvoice(invoice);
+  const invOpts = { ...DEFAULT_INV_OPTS, ...older.opts, ...(optsOverride || {}), ...(cancelled && { bank: false }) };
 
   // What the column registry needs to decide which columns exist: the bill
   // (interstate or not) and the print options (HSN on or off).
@@ -187,7 +190,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
   const grandTotal    = parseFloat(invoice.grand_total ?? invoice.grandTotal ?? 0);
   const roundOff      = parseFloat(invoice.round_off ?? invoice.roundOff ?? 0);
   const paidAmount    = parseFloat(invoice.paid_amount ?? 0);
-  const outstandingBalance = parseFloat(safeClient.outstanding_balance ?? safeClient.outstanding ?? 0);
+  const outstandingBalance = cancelled ? 0 : parseFloat(safeClient.outstanding_balance ?? safeClient.outstanding ?? 0);
 
   const derivedTaxable = items.reduce((s, i) => s + i.taxable,   0);
   const derivedTax     = items.reduce((s, i) => s + i.taxAmount, 0);
@@ -230,7 +233,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
       invoice_no: invoice.invoice_no || invoice.invoiceNo || invoice.id || '—',
       // The bill's own date; `date` is when the row was made.
       dateStr: formatDay(invoice.invoice_date || invoice.date || new Date(), 'en-IN', {}),
-      due_date: invoice.due_date ? formatDay(invoice.due_date, 'en-IN', {}) : null,
+      due_date: invoice.due_date && !cancelled ? formatDay(invoice.due_date, 'en-IN', {}) : null,
       vehicle_no: invoice.vehicle_no || null,
       eway_no: invoice.eway_no || invoice.eway_bill_no || null,
     },
@@ -315,7 +318,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
             POS receipt
           </button>
         )}
-        {onShare && (
+        {onShare && !cancelled && (
           <button type="button" onClick={() => onShare('whatsapp')}
             className="m-press inline-flex h-9 items-center gap-[7px] whitespace-nowrap rounded-pill bg-[#1FA855] px-4 font-tight text-[13px] font-semibold text-white hover:bg-[#1a934a]">
             <Share2 size={15} /> <span className="hidden md:inline">Share on WhatsApp</span>
@@ -387,7 +390,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
                     <span className="font-normal text-slate-500"> · {formatTime(invoice.created_at)}</span>
                   )}
                 </span>
-                <span className="text-slate-500">Due Date</span><span className="font-bold text-right">{formatDate(invoice.due_date || invoice.invoice_date)}</span>
+                {!cancelled && <><span className="text-slate-500">Due Date</span><span className="font-bold text-right">{formatDate(invoice.due_date || invoice.invoice_date)}</span></>}
                 <span className="text-slate-500">Supply Type</span><span className="font-bold text-right">{(invoice.is_interstate || invoice.isInterstate) ? 'Inter-State' : 'Intra-State'}</span>
                 {safeClient.state && <><span className="text-slate-500">Place of Supply</span><span className="font-bold text-right">{safeClient.state}</span></>}
               </div>
@@ -612,7 +615,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
                 {paidAmount > 0 && (
                   <>
                     <Totals k="Received" v={`₹${parseFloat(paidAmount).toFixed(2)}`} />
-                    <Totals k="Balance Due" v={`₹${(parseFloat(grandTotal) - parseFloat(paidAmount)).toFixed(2)}`} bold />
+                    {!cancelled && <Totals k="Balance Due" v={`₹${(parseFloat(grandTotal) - parseFloat(paidAmount)).toFixed(2)}`} bold />}
                   </>
                 )}
               </div>
@@ -642,7 +645,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
                     const showQr = (billSettings.show_upi_invoice ?? true) && invOpts.upiQr;
                     if (!showQr || !safeBusiness.upi_id) return null;
                     const due = Math.max(0, +(grandTotal - paidAmount).toFixed(2));
-                    if (invoice.payment_status === 'PAID' || due <= 0) return null;
+                    if (cancelled || invoice.payment_status === 'PAID' || due <= 0) return null;
                     const upiUri =
                       `upi://pay?pa=${safeBusiness.upi_id}` +
                       `&pn=${encodeURIComponent(safeBusiness.name || '')}` +

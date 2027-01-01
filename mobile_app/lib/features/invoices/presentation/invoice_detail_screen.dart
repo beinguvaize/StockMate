@@ -230,6 +230,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
     final isInv = invoice.id.startsWith('INV-');
     final isSale = invoice.id.startsWith('SAL-');
     final isPaid = invoice.paymentStatus == 'PAID';
+    // Nothing is owed on a voided bill, so no payment is offered.
+    final canPay = !isPaid && !invoice.isVoided;
     final isPartial = invoice.paymentStatus == 'PARTIAL';
     final items = _parseItems(invoice);
     final total = invoice.grandTotal;
@@ -238,7 +240,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
     final linked = invoice.linkedInvoiceIdFromSale;
     final hasLinked = linked != null && linked.isNotEmpty;
 
-    final (String badge, Color badgeFg, Color badgeBg) = isPaid
+    final (String badge, Color badgeFg, Color badgeBg) = invoice.isVoided
+        ? ('Voided', Bl.redDeep, const Color(0xFFFDE2E2))
+        : isPaid
         ? ('Paid', const Color(0xFF17663A), const Color(0xFFE3F5EA))
         : isPartial
             ? ('Partial', const Color(0xFF8A5A00), const Color(0xFFFFF1C9))
@@ -260,14 +264,14 @@ class InvoiceDetailScreen extends ConsumerWidget {
         'Generated · ${invoice.irn?.substring(0, invoice.irn!.length.clamp(0, 16)) ?? ''}…',
       'PENDING' => 'Queued for NIC',
       'PROCESSING' => 'Worker processing…',
-      'FAILED' => 'Failed. Retry available',
+      'FAILED' => invoice.isVoided ? 'Failed' : 'Failed. Retry available',
       _ => 'Not generated',
     };
-    final irnCanRun = irnStatus == 'NONE' ||
-        irnStatus == 'FAILED' ||
-        irnStatus == 'NOT_APPLICABLE';
+    final irnCanRun = !invoice.isVoided &&
+        const ['NONE', 'FAILED', 'NOT_APPLICABLE'].contains(irnStatus);
 
-    final canReturn = invoice.items != null && invoice.items!.isNotEmpty;
+    // Nothing goes back, and no tax invoice is made, on a voided bill.
+    final canReturn = !invoice.isVoided && invoice.items != null && invoice.items!.isNotEmpty;
 
     // Waiting on this phone (send_bills_mode, sync-11): marked, Print and
     // Share closed until it is on the server, with Send now. When the send
@@ -326,13 +330,15 @@ class InvoiceDetailScreen extends ConsumerWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    BlRoundButton(_shareIcon,
-                        label: isInv ? 'Share invoice' : 'Share receipt',
-                        onTap: waiting
-                            ? null
-                            : () => isInv
-                                ? _share(context, profile, a4FactsOf(ref, invoice))
-                                : _sharePosReceipt(context, profile)),
+                    // A cancelled invoice is not sent to anyone (as on the web).
+                    if (!isInv || !invoice.isVoided)
+                      BlRoundButton(_shareIcon,
+                          label: isInv ? 'Share invoice' : 'Share receipt',
+                          onTap: waiting
+                              ? null
+                              : () => isInv
+                                  ? _share(context, profile, a4FactsOf(ref, invoice))
+                                  : _sharePosReceipt(context, profile)),
                     BlRoundButton(_printIcon,
                         label: isInv ? 'Print invoice' : 'Print receipt',
                         onTap: waiting
@@ -427,13 +433,15 @@ class InvoiceDetailScreen extends ConsumerWidget {
                             children: [
                               Expanded(
                                 child: Text(
-                                    'Paid ₹${_fmtAmount(paid)} · balance ₹${_fmtAmount(invoice.outstanding)}',
+                                    invoice.isVoided
+                                        ? 'Paid ₹${_fmtAmount(paid)}'
+                                        : 'Paid ₹${_fmtAmount(paid)} · balance ₹${_fmtAmount(invoice.outstanding)}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: Bl.inter(12, w: FontWeight.w500)),
                               ),
                               Text(
-                                  invoice.dueDate != null && !isPaid
+                                  invoice.dueDate != null && canPay
                                       ? 'Due ${_fmtDate(invoice.dueDate)}'
                                       : _fmtDate(invoice.invoiceDate),
                                   style: Bl.inter(12, w: FontWeight.w500)),
@@ -600,9 +608,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
                             ? (irnStatus == 'FAILED' ? 'Retry' : 'Generate')
                             : null,
                       ),
-                    if (isSale && !hasLinked && waiting)
+                    if (isSale && !hasLinked && waiting && !invoice.isVoided)
                       _linkRow('GST invoice', SyncStrings.gstAfterSend),
-                    if (isSale && !hasLinked && !waiting)
+                    if (isSale && !hasLinked && !waiting && !invoice.isVoided)
                       _linkRow('GST invoice',
                           'Issue a tax invoice for this sale',
                           onTap: () => _convertToInvoice(context, ref)),
@@ -611,7 +619,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
                     if (isInv)
                       _linkRow('Counter receipt', 'Print the small receipt',
                           onTap: () => _printPosReceipt(context, profile)),
-                    if (isInv)
+                    if (isInv && !invoice.isVoided)
                       _linkRow('Share receipt', 'Send the small receipt',
                           onTap: () => _sharePosReceipt(context, profile)),
                   ]),
@@ -644,7 +652,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
                   ],
                 ),
               )
-            else if (canReturn || !isPaid)
+            else if (canReturn || canPay)
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
                 child: Column(
@@ -675,8 +683,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
                                       ),
                                     )),
                           ),
-                        if (canReturn && !isPaid) const SizedBox(width: 8),
-                        if (!isPaid)
+                        if (canReturn && canPay) const SizedBox(width: 8),
+                        if (canPay)
                           Expanded(
                             child: BlButton('Record payment',
                                 onTap: () => _onRecordPayment(context, ref)),
@@ -1490,8 +1498,10 @@ class InvoiceDetailScreen extends ConsumerWidget {
                           pw.SizedBox(height: 4),
                           _kvRow('Invoice Date', dateStr, subtle, ink),
                           pw.SizedBox(height: 4),
-                          _kvRow('Due Date', dueStr, subtle, ink),
-                          pw.SizedBox(height: 4),
+                          if (!invoice.isVoided) ...[
+                            _kvRow('Due Date', dueStr, subtle, ink),
+                            pw.SizedBox(height: 4),
+                          ],
                           _kvRow('Supply Type', isIntraState ? 'Intra-State' : 'Inter-State', subtle, ink),
                         ],
                       ),
@@ -1760,16 +1770,18 @@ class InvoiceDetailScreen extends ConsumerWidget {
                       child: pw.Column(
                         crossAxisAlignment: pw.CrossAxisAlignment.start,
                         children: [
-                          pw.Text('BANK / UPI',
-                              style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: ink, letterSpacing: 0.5)),
-                          pw.SizedBox(height: 6),
-                          if (biz?.upiId?.isNotEmpty == true)
-                            _bankRow('UPI', biz!.upiId!, subtle, ink),
-                          _bankRow('Bank', 'N/A', subtle, ink),
-                          _bankRow('A/C', 'N/A', subtle, ink),
-                          _bankRow('IFSC', 'N/A', subtle, ink),
+                          if (!invoice.isVoided) ...[
+                            pw.Text('BANK / UPI',
+                                style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: ink, letterSpacing: 0.5)),
+                            pw.SizedBox(height: 6),
+                            if (biz?.upiId?.isNotEmpty == true)
+                              _bankRow('UPI', biz!.upiId!, subtle, ink),
+                            _bankRow('Bank', 'N/A', subtle, ink),
+                            _bankRow('A/C', 'N/A', subtle, ink),
+                            _bankRow('IFSC', 'N/A', subtle, ink),
+                          ],
                           if (terms != null) ...[
-                            pw.SizedBox(height: 14),
+                            if (!invoice.isVoided) pw.SizedBox(height: 14),
                             pw.Text('TERMS & CONDITIONS',
                                 style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: ink, letterSpacing: 0.5)),
                             pw.SizedBox(height: 4),

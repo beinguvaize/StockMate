@@ -18,19 +18,26 @@ DATES=(
   "2026-10-31"  # 31st
   "2026-12-31"  # year end
   "2027-01-01"  # year start
+  "2027-01-02"  # a month and year only just begun
+  "2027-02-01"  # first of an ordinary month
   "2027-02-28"  # non-leap Feb end
   "2027-03-01"  # day after
+  "2027-04-01"  # first of the financial year
   "2027-09-01"  # a year out
+  "2028-01-01"  # the next year start
   "2028-02-29"  # leap day
   "2029-06-15"  # far future
 )
 
 fail=0
 for d in "${DATES[@]}"; do
-  out=$(WARP_TO="${d}T10:00:00+05:30" npx vitest run --config vitest.future.config.js 2>&1)
+  # No colour: CI colours the output, and the "Tests ... failed" line was then
+  # never matched, so every date read "ok". The exit status decides.
+  out=$(NO_COLOR=1 FORCE_COLOR=0 WARP_TO="${d}T10:00:00+05:30" npx vitest run --config vitest.future.config.js 2>&1)
+  status=$?
   line=$(printf '%s\n' "$out" | grep -E "^ *Tests " | tail -1 | sed 's/^ *//')
-  if printf '%s\n' "$out" | grep -qE "^ *Tests .*failed"; then
-    echo "FAIL  as if $d — $line"
+  if [ "$status" -ne 0 ] || [ -z "$line" ]; then
+    echo "FAIL  as if $d — ${line:-no result line (exit $status)}"
     printf '%s\n' "$out" | grep -E "^ *FAIL |× " | head -10
     fail=1
   else

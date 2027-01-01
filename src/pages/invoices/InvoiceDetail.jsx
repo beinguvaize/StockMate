@@ -12,7 +12,7 @@ import { shareToWhatsApp } from '../../lib/gstEngine';
 import { formatCurrency, formatDate, todayISOInAppTZ } from '../../lib/utils';
 import { documentRules } from '../../lib/gstDocument';
 import { resolveInvoiceTemplate, INVOICE_MODELS, isInvoiceModel } from '../../lib/printSettings';
-import { resolveInvoiceStatus, invoiceOutstanding, dueWords, paymentCheck } from '../../lib/invoiceList';
+import { resolveInvoiceStatus, invoiceOutstanding, isCancelledInvoice, dueWords, paymentCheck } from '../../lib/invoiceList';
 import { paymentsSummary, buildTimeline, creditTermsDays, collectedShare, whenWords } from '../../lib/invoiceDetail';
 import { E_INVOICING_LIVE, E_INVOICING_NOT_YET } from '../../lib/eInvoice';
 import { Button } from '../../components/ui/button';
@@ -129,7 +129,8 @@ const InvoiceDetail = ({ sales }) => {
   // no number, so nothing that prints, sends or changes it runs until the
   // sync: payment, print, share, reminder, e-Way, IRN, delivery, credit note.
   const waiting = isWaitingInvoice(inv);
-  const unpaid = status !== 'PAID';
+  const cancelled = status === 'CANCELLED';
+  const unpaid = status !== 'PAID' && !cancelled;
   const out = invoiceOutstanding(inv);
   const total = Number(inv.grand_total) || 0;
   const items = Array.isArray(inv.items) ? inv.items : [];
@@ -139,12 +140,12 @@ const InvoiceDetail = ({ sales }) => {
   const returns = salesReturns.filter((r) => (inv.sale_id && r.sale_id === inv.sale_id) || r.invoice_id === inv.id);
   const timeline = buildTimeline({ invoice: inv, payments: receipts.rows, returns, money: formatCurrency })
     .filter((e) => E_INVOICING_LIVE || e.kind !== 'irn');
-  const dueLine = inv.due_date ? `due ${formatDate(inv.due_date)}${unpaid ? `, ${dueWords(inv.due_date, today)}` : ''}` : null;
+  const dueLine = inv.due_date && !cancelled ? `due ${formatDate(inv.due_date)}${unpaid ? `, ${dueWords(inv.due_date, today)}` : ''}` : null;
   const creator = inv.created_by ? (staff.find((u) => u.id === inv.created_by)?.name || null) : null;
 
   // The client's total across all their bills, when it differs from this one.
   const clientTotal = Number(client?.outstanding_balance) || 0;
-  const clientBills = (invoices || []).filter((i) => i.client_id === inv.client_id && !i.deleted_at && (i.payment_status || '').toUpperCase() !== 'PAID').length;
+  const clientBills = (invoices || []).filter((i) => i.client_id === inv.client_id && !i.deleted_at && !isCancelledInvoice(i) && (i.payment_status || '').toUpperCase() !== 'PAID').length;
   const showAccount = inv.client_id && clientTotal > 0 && Math.abs(clientTotal - out) >= 0.5;
 
   const quickAmount = quick === 'full' ? String(out) : other;
@@ -183,7 +184,7 @@ const InvoiceDetail = ({ sales }) => {
         </div>
         <div className="ml-auto mt-1 flex flex-wrap items-center gap-2">
           {unpaid && !waiting && <Button variant="secondary" onClick={() => actions.remind(inv, client)} title="Send payment reminder (SMS/WhatsApp)"><BellRing /> Remind</Button>}
-          {!waiting && <Button variant="secondary" onClick={() => shareToWhatsApp(inv, client, businessProfile)}><Share2 /> Share</Button>}
+          {!waiting && !cancelled && <Button variant="secondary" onClick={() => shareToWhatsApp(inv, client, businessProfile)}><Share2 /> Share</Button>}
           {!waiting && <div className="inline-flex gap-px">
             <Button variant="secondary" className="rounded-r-none pr-3" onClick={() => openPrint(view)}><Printer /> Print</Button>
             <RowMenu label="Print options" width={200} trigger={({ ref, onClick, open }) => (
@@ -218,11 +219,11 @@ const InvoiceDetail = ({ sales }) => {
           sub={pays.count ? `${pays.count} payment${pays.count === 1 ? '' : 's'}${pays.last?.when ? `, last ${whenWords(String(pays.last.date || pays.last.when).slice(0, 10))}` : ''}`
             : Number(inv.paid_amount) > 0 ? 'recorded on the invoice' : 'nothing paid yet'} />
         <Kpi label="Balance due" value={formatCurrency(out)} tone={unpaid ? 'text-amber-text' : 'text-ink'} hi={unpaid}
-          sub={unpaid ? (inv.due_date ? `Due ${formatDate(inv.due_date)} · ${dueWords(inv.due_date, today)}` : 'No due date') : 'Paid in full'} />
-        <Kpi label="Collected" value={`${Math.round(share)}%`}>
-          <div className="mt-2.5 h-1.5 overflow-hidden rounded-pill bg-well" aria-hidden="true">
+          sub={unpaid ? (inv.due_date ? `Due ${formatDate(inv.due_date)} · ${dueWords(inv.due_date, today)}` : 'No due date') : status === 'CANCELLED' ? 'Cancelled' : 'Paid in full'} />
+        <Kpi label="Collected" value={cancelled ? '—' : `${Math.round(share)}%`}>
+          {!cancelled && <div className="mt-2.5 h-1.5 overflow-hidden rounded-pill bg-well" aria-hidden="true">
             <i className="block h-full rounded-pill bg-good" style={{ width: `${share}%` }} />
-          </div>
+          </div>}
         </Kpi>
       </div>
 
@@ -321,10 +322,10 @@ const InvoiceDetail = ({ sales }) => {
 
           {!waiting && <Card className="m-rise !px-[18px] !py-4" style={{ '--i': 5 }}>
             <Eyebrow className="mb-1">More actions</Eyebrow>
-            <ActionLink icon={ReceiptText} hint="Return or price change"
+            {!isCancelledInvoice(inv) && <ActionLink icon={ReceiptText} hint="Return or price change"
               onClick={() => navigate(`/documents/new?type=CREDIT_NOTE${inv.client_id ? `&client=${encodeURIComponent(inv.client_id)}` : ''}`, { state: { from: inv.invoice_number || 'Invoice' } })}>
               Issue credit note
-            </ActionLink>
+            </ActionLink>}
             <ActionLink icon={FileText} hint={inv.eway_no ? 'Saved' : null} onClick={() => setEwayOpen(true)}>e-Way bill</ActionLink>
             <ActionLink icon={Copy} hint="New invoice, same items" onClick={duplicate}>Duplicate</ActionLink>
           </Card>}
@@ -364,7 +365,7 @@ const InvoiceDetail = ({ sales }) => {
                 : inv.irn_status === 'PROCESSING' ? 'Being processed'
                 : 'Not generated'}
               sub={inv.ack_no ? `Ack ${inv.ack_no}${inv.ack_date ? ` · ${inv.ack_date}` : ''}` : null}
-              action={(!inv.irn_status || inv.irn_status === 'FAILED' || inv.irn_status === 'NOT_APPLICABLE') && (
+              action={!cancelled && (!inv.irn_status || inv.irn_status === 'FAILED' || inv.irn_status === 'NOT_APPLICABLE') && (
                 <Button variant="secondary" size="xs" onClick={() => actions.generateIrn(inv)}>Generate IRN</Button>
               )} />}
             <div className="my-3 border-t border-sep" />

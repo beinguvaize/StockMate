@@ -1,15 +1,18 @@
 import 'package:mobile_app/core/utils/shop_time.dart';
 import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 import 'package:mobile_app/core/sync/sync_ui.dart' show confirmBillsSentBeforeLeaving, LeaveReason;
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/database/offline_sales_ui.dart' show OfflineSalesBanner;
 import 'package:mobile_app/core/design/bl_widgets.dart';
-import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/core/errors/error_codes.dart';
+import 'package:mobile_app/features/daybook/data/day_book_rules.dart';
 import 'package:mobile_app/features/daybook/data/daybook_models.dart';
 import 'package:mobile_app/features/daybook/presentation/daybook_history_screen.dart';
 import 'package:mobile_app/features/daybook/providers/daybook_providers.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 const _slate = Color(0xFF3B4552);
 const _greenDeep = Color(0xFF17663A);
@@ -26,6 +29,27 @@ const _reuseIcon =
 const _inIcon = '<path d="M12 5v14M6 13l6 6 6-6"/>';
 const _outIcon = '<path d="M12 19V5M6 11l6-6 6 6"/>';
 
+/// What the page says when a Day Book write did not come back as saved.
+String dayBookFailureWords(Object e) {
+  if (e is DayNotSaved) return e.words;
+  if (dayAlreadyClosed(e)) {
+    return 'This day is already closed. Nothing was changed.';
+  }
+  if (dayReadIsOld(e)) {
+    return (e as PostgrestException).hint == 'OPENING_CHANGED'
+        ? 'The opening balance changed since this page read it, so the day was not closed. '
+            'Check the figures and close again.'
+        : 'A bill, a payment, an expense or a cash count was saved while you were closing, '
+            'so the day was not closed. Check the figures and press Close again.';
+  }
+  final r = classifyError(e);
+  return switch (r.outcome) {
+    ErrorOutcome.mayHaveSaved =>
+      'Could not confirm it was saved. Press it again to check: it is saved only once. (${r.chip})',
+    _ => '${plainMessage(r, noun: 'day', checkWhere: 'the Day Book')} (${r.chip})',
+  };
+}
+
 String _iso(DateTime d) =>
     '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
@@ -40,6 +64,13 @@ String dayBookDateLabel(String iso, {bool year = true}) {
   return '${_dow[d.weekday - 1]}, ${d.day} ${_mon[d.month - 1]}${year ? ' ${d.year}' : ''}';
 }
 
+/// The opening offered, in words: (what to press, where it comes from).
+(String, String) _carriedWords(CarriedOpening c) {
+  final from = '${c.counted ? 'count' : 'closing'} on ${dayBookDateLabel(c.from)}';
+  if (c.moved) return ('Use the cash carried forward', 'From the $from, plus every day since');
+  return c.counted ? ('Use the last count', 'The $from') : ('Use the last closing', 'The $from');
+}
+
 String _clock(DateTime dt) {
   final l = dt.toLocal();
   final h = l.hour % 12 == 0 ? 12 : l.hour % 12;
@@ -48,11 +79,11 @@ String _clock(DateTime dt) {
 
 /// How the counted cash compares with the book: (words, colour, balanced).
 (String, Color, bool) _countVerdict(double counted, double book) {
-  final diff = counted - book;
-  if (diff.abs() < 0.01) return ('Balanced · no difference', _greenDeep, true);
+  final diff = addUp([counted, -book]); // in whole paise
+  if (diff == 0) return ('Balanced · no difference', _greenDeep, true);
   return diff > 0
-      ? ('Cash over · + ${Money.inr(diff)}', Bl.blue, false)
-      : ('Cash short · ${Money.inr(-diff)}', Bl.redDeep, false);
+      ? ('Cash over · + ${dayBookMoney(diff)}', Bl.blue, false)
+      : ('Cash short · ${dayBookMoney(-diff)}', Bl.redDeep, false);
 }
 
 /// "Day Book" (canvas): the cash drawer for one day. Opening, what came in,
@@ -73,6 +104,8 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
   /// The date the count field was last filled for, so a saved count shows
   /// when a day opens but typing is never overwritten by a refresh.
   String? _countFor;
+  /// The saved count the field was last given, '' for none.
+  String _shownCount = '';
 
   /// The shop's day when this screen last chose a day: what "today" means
   /// while it stays open, so midnight does not switch days mid-count.
@@ -134,19 +167,11 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
     try {
       await action();
       return true;
-    } on DayAlreadyClosed catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('$e'), behavior: SnackBarBehavior.floating));
-      }
-      ref.invalidate(dayBookListProvider);
-      return false;
     } catch (e) {
       debugPrint('[daybook] write failed: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(
-              'May not have saved. Check the Day Book before trying again. ($e)'),
+          content: Text(dayBookFailureWords(e)),
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 8),
         ));
@@ -170,7 +195,40 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
   double? get _counted =>
       double.tryParse(_physicalCashController.text.trim());
 
-  Future<void> _closeDay(DayBookLedger ledger, String date) async {
+  /// The day read again for a close; null when it could not be, or when an
+  /// earlier try closed it, which it says.
+  Future<DayToClose?> _readAgain(String date) async {
+    if (_busy) return null;
+    setState(() => _busy = true);
+    try {
+      final day = await ref.read(daybookMutationsProvider.notifier).readForClose(date);
+      if (day == null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('This day is closed. Your first try was saved.'),
+          behavior: SnackBarBehavior.floating,
+        ));
+      }
+      return day;
+    } catch (e) {
+      debugPrint('[daybook] could not read the day again: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          key: const Key('day-not-read-again'),
+          content: Text(e is DayNotSaved
+              ? '$e'
+              : 'This day could not be read again, so it was not closed. '
+                  'Check your internet and close it again.'),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 6),
+        ));
+      }
+      return null;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _closeDay(String date) async {
     // The day's totals are the server's: with bills still waiting on this
     // phone (send_bills_mode) the owner is asked (sync-12). Not now keeps the
     // day open; Send now closes only once every bill is confirmed sent.
@@ -179,12 +237,69 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
       return;
     }
     if (!mounted) return;
-    // What was typed is what gets recorded, saved or not: the dialog shows
-    // the same verdict, so the owner sees it before locking.
-    final counted = _counted ?? ledger.savedPhysicalCash;
+    // The figures on the screen are from before the sending, and a bill can
+    // have come in from another device: the day is read again, and those
+    // figures are shown and saved.
+    var day = await _readAgain(date);
+    var changed = false;
+    while (day != null && mounted && _onScreen(date)) {
+      // What was typed is what gets recorded, saved or not: the dialog shows
+      // the same verdict, so the owner sees it before locking.
+      final count = _countToClose(day.ledger);
+      if (await _askToLock(date, day, count.counted, changed: changed) != true || !mounted) return;
+      // Read once more: something can have come in while the dialog was open.
+      // Other figures than the ones shown are shown first, never saved unseen.
+      final now = await _readAgain(date);
+      if (now == null || !mounted || !_onScreen(date)) return;
+      if (mapEquals(closingFigures(now.ledger), closingFigures(day.ledger)) &&
+          _countToClose(now.ledger) == count &&
+          now.refused == day.refused) {
+        await _write(() => ref.read(daybookMutationsProvider.notifier).closeDay(
+              date: date,
+              ledger: now.ledger,
+              physicalCash: count.counted,
+              countCleared: count.cleared,
+            ));
+        return;
+      }
+      day = now;
+      changed = true;
+    }
+  }
+
+  /// Whether [date] is still the day shown: the count field is that day's.
+  bool _onScreen(String date) => (ref.read(selectedDayBookDateProvider) ?? _today) == date;
+
+  /// The count a close records, and whether a saved one was taken out.
+  ({double? counted, bool cleared}) _countToClose(DayBookLedger ledger) {
+    _fillCount(ledger);
+    final counted = _counted;
+    return (counted: counted, cleared: counted == null && _shownCount.isNotEmpty);
+  }
+
+  /// The count field shows the saved count, also one saved on another device,
+  /// until someone types in it.
+  void _fillCount(DayBookLedger ledger) {
+    final saved = ledger.savedPhysicalCash;
+    final text = saved == null
+        ? ''
+        : (saved == saved.roundToDouble()
+            ? saved.toStringAsFixed(0)
+            : saved.toStringAsFixed(2));
+    final typed = _physicalCashController.text;
+    if (_countFor != ledger.date ||
+        text != _shownCount && (typed == _shownCount || _counted == saved)) {
+      _physicalCashController.text = text;
+      _shownCount = text;
+    }
+    _countFor = ledger.date;
+  }
+
+  Future<bool?> _askToLock(String date, DayToClose day, double? counted, {required bool changed}) {
+    final ledger = day.ledger;
     final verdict =
         counted == null ? null : _countVerdict(counted, ledger.closingBal);
-    final confirmed = await showBlCustomDialog<bool>(
+    return showBlCustomDialog<bool>(
       context: context,
       builder: (ctx) => Column(
         mainAxisSize: MainAxisSize.min,
@@ -216,7 +331,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                 color: Bl.tile, borderRadius: BorderRadius.circular(12)),
             child: Column(
               children: [
-                _kv('Closing balance', Money.inr(ledger.closingBal)),
+                _kv('Closing balance', dayBookMoney(ledger.closingBal)),
                 _kv(
                     'Cash count',
                     verdict == null
@@ -228,6 +343,22 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
               ],
             ),
           ),
+          if (verdict != null && !verdict.$3) ...[
+            const SizedBox(height: 8),
+            Text('This difference will also be posted to the cash account.',
+                textAlign: TextAlign.center,
+                style: Bl.inter(12.5, c: _grey, h: 1.45)),
+          ],
+          for (final line in [
+            if (changed) 'The figures changed while you were closing. Check them and lock again.',
+            ?day.refused,
+          ])
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(line,
+                  textAlign: TextAlign.center,
+                  style: Bl.inter(13, w: FontWeight.w500, c: _amberText, h: 1.45)),
+            ),
           const SizedBox(height: 14),
           Row(
             children: [
@@ -246,12 +377,6 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
-    await _write(() => ref.read(daybookMutationsProvider.notifier).closeDay(
-          date: date,
-          ledger: ledger,
-          physicalCash: counted,
-        ));
   }
 
   static Widget _kv(String label, String value,
@@ -318,18 +443,18 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             ],
           ),
         ),
-        if (ledger.prevClosing != null) ...[
+        if (ledger.carried case final carried?) ...[
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
             child: Semantics(
               button: true,
               label:
-                  "Use the last closing balance, ${Money.inr(ledger.prevClosing!)}",
+                  '${_carriedWords(carried).$1}, ${dayBookMoney(carried.opening)}. ${_carriedWords(carried).$2}',
               excludeSemantics: true,
               child: BlTap(
                 onTap: _busy
                     ? null
-                    : () => _saveOpening(date, ledger.prevClosing!),
+                    : () => _saveOpening(date, carried.opening),
                 child: CustomPaint(
                   foregroundPainter: _DashedBorder(),
                   child: Container(
@@ -354,17 +479,17 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text("Use yesterday's closing",
+                              Text(_carriedWords(carried).$1,
                                   style:
                                       Bl.tight(14.5, w: FontWeight.w600)),
                               const SizedBox(height: 1),
-                              Text('Carried from the day before',
+                              Text(_carriedWords(carried).$2,
                                   style: Bl.inter(12,
                                       c: const Color(0xFF7A6A4E))),
                             ],
                           ),
                         ),
-                        Text(Money.inr(ledger.prevClosing!),
+                        Text(dayBookMoney(carried.opening),
                             style: Bl.tight(17,
                                 w: FontWeight.w700, c: _amberText)),
                       ],
@@ -391,6 +516,29 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             ),
           ),
         ],
+        if (ledger.carriedWaits case final waits?)
+          Container(
+            margin: const EdgeInsets.fromLTRB(18, 16, 18, 0),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+                color: const Color(0xFFFFF8EC), borderRadius: BorderRadius.circular(16)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                    'The cash carried forward is not shown. Of the days before, not on the server yet: $waits. '
+                    'Check your internet and try again, or count the drawer and enter it.',
+                    style: Bl.inter(13, w: FontWeight.w500, c: _amberText, h: 1.45)),
+                BlTap(
+                  onTap: () => ref.invalidate(dayLedgerProvider(date)),
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 10, bottom: 2),
+                    child: Text('Try again', style: Bl.tight(14, w: FontWeight.w600)),
+                  ),
+                ),
+              ],
+            ),
+          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(18, 0, 18, 0),
           child: BlField(
@@ -422,7 +570,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             onTap: () => setState(() => _editingOpening = false),
             child: Padding(
               padding: const EdgeInsets.only(top: 14),
-              child: Text('Keep ${Money.inr(ledger.openingBal)}',
+              child: Text('Keep ${dayBookMoney(ledger.openingBal)}',
                   textAlign: TextAlign.center,
                   style: Bl.tight(14.5, w: FontWeight.w600, c: Bl.ink3)),
             ),
@@ -467,8 +615,8 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             const SizedBox(height: 6),
             Text(
                 ledger.isDeficit
-                    ? '− ${Money.inr(-ledger.closingBal)}'
-                    : Money.inr(ledger.closingBal),
+                    ? '− ${dayBookMoney(-ledger.closingBal)}'
+                    : dayBookMoney(ledger.closingBal),
                 style: Bl.tight(36,
                     w: FontWeight.w700,
                     ls: -0.04,
@@ -485,10 +633,10 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
         child: IntrinsicHeight(
           child: Row(
             children: [
-              cell('Opening', Money.inr(ledger.openingBal), Bl.ink,
+              cell('Opening', dayBookMoney(ledger.openingBal), Bl.ink,
                   first: true),
-              cell('Cash in', '+ ${Money.inr(ledger.cashIn)}', _greenDeep),
-              cell('Cash out', '− ${Money.inr(ledger.cashOut)}', Bl.redDeep),
+              cell('Cash in', '+ ${dayBookMoney(ledger.cashIn)}', _greenDeep),
+              cell('Cash out', '− ${dayBookMoney(ledger.cashOut)}', Bl.redDeep),
             ],
           ),
         ),
@@ -526,50 +674,52 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             ),
           ),
         ),
-      BlGroupHeader('Cash receipts', trailing: Money.inr(ledger.cashIn)),
+      BlGroupHeader('Cash receipts', trailing: dayBookMoney(ledger.cashIn)),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 18),
         child: Column(
           children: [
-            _kv('Cash sales', Money.inr(ledger.cashSales)),
-            _kv('Cash collections', Money.inr(ledger.cashCollect)),
+            _kv('Cash sales', dayBookMoney(ledger.cashSales)),
+            _kv('Cash collections', dayBookMoney(ledger.cashCollect)),
+            _OtherCash('Other cash in', ledger.otherCashIn, ledger.otherIn),
             _kv('Bank / UPI sales · not in the drawer',
-                Money.inr(ledger.bankSales),
+                dayBookMoney(ledger.bankSales),
                 muted: true),
             _kv('Bank collections · not in the drawer',
-                Money.inr(ledger.bankCollect),
+                dayBookMoney(ledger.bankCollect),
                 muted: true),
             _kv('Credit sales · not counted as cash',
-                Money.inr(ledger.creditSales),
+                dayBookMoney(ledger.creditSales),
                 muted: true),
           ],
         ),
       ),
-      BlGroupHeader('Cash payments', trailing: Money.inr(ledger.cashOut)),
+      BlGroupHeader('Cash payments', trailing: dayBookMoney(ledger.cashOut)),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 18),
         child: Column(
           children: [
-            _kv('Expenses', Money.inr(ledger.totalExpenses)),
-            _kv('Cash purchases', Money.inr(ledger.cashPurchPaid)),
+            _kv('Expenses', dayBookMoney(ledger.totalExpenses)),
+            _kv('Cash purchases', dayBookMoney(ledger.cashPurchPaid)),
             _kv('Bank purchases · not from the drawer',
-                Money.inr(ledger.bankPurchPaid),
+                dayBookMoney(ledger.bankPurchPaid),
                 muted: true),
             if (ledger.cashSupPay > 0)
-              _kv('Paid to suppliers in cash', Money.inr(ledger.cashSupPay)),
+              _kv('Paid to suppliers in cash', dayBookMoney(ledger.cashSupPay)),
             if (ledger.bankSupPay > 0)
               _kv('UPI / bank to suppliers · not from the drawer',
-                  Money.inr(ledger.bankSupPay),
+                  dayBookMoney(ledger.bankSupPay),
                   muted: true),
-            _kv('Refunds paid in cash', Money.inr(ledger.cashRefunds)),
+            _kv('Refunds paid in cash', dayBookMoney(ledger.cashRefunds)),
             _kv('UPI / bank refunds · not from the drawer',
-                Money.inr(ledger.bankRefunds),
+                dayBookMoney(ledger.bankRefunds),
                 muted: true),
             if (ledger.cashReversed > 0)
-              _kv('Collections taken back', Money.inr(ledger.cashReversed)),
+              _kv('Collections taken back', dayBookMoney(ledger.cashReversed)),
+            _OtherCash('Other cash out', ledger.otherCashOut, ledger.otherOut),
             if (ledger.bankReversed > 0)
               _kv('UPI / bank collections taken back · not from the drawer',
-                  Money.inr(ledger.bankReversed),
+                  dayBookMoney(ledger.bankReversed),
                   muted: true),
           ],
         ),
@@ -606,7 +756,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                     FittedBox(
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
-                      child: Text(Money.inr(ledger.closingBal),
+                      child: Text(dayBookMoney(ledger.closingBal),
                           style: Bl.tight(18, w: FontWeight.w700)),
                     ),
                   ],
@@ -731,7 +881,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
     return [
       BlGroupHeader('Transactions',
           trailing:
-              '${entries.length} · ${net < 0 ? '−' : '+'} ${Money.inr(net.abs())}'),
+              '${entries.length} · ${net < 0 ? '−' : '+'} ${dayBookMoney(net.abs())}'),
       if (entries.isEmpty)
         const BlEmpty(
           icon: BlIcons.book,
@@ -758,6 +908,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
       MethodKind.cash => 'Cash',
       MethodKind.bank => 'Bank',
       MethodKind.credit => 'Credit · not cash',
+      MethodKind.other when e.methodLabel == 'LOAN_EMI' => 'Loan payment',
       MethodKind.other => e.methodLabel.isEmpty
           ? 'Other'
           : '${e.methodLabel[0]}${e.methodLabel.substring(1).toLowerCase()}',
@@ -825,7 +976,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
           ),
           const SizedBox(width: 10),
           Text(
-              '${credit ? '' : income ? '+ ' : '− '}${Money.inr(e.amount)}',
+              '${credit ? '' : income ? '+ ' : '− '}${dayBookMoney(e.amount)}',
               style: Bl.tight(14.5, w: FontWeight.w600, c: color)),
         ],
       ),
@@ -857,15 +1008,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
     final isFuture = selectedDate.compareTo(today) > 0;
     final ledger = ledgerAsync.valueOrNull;
 
-    if (ledger != null && ledger.date == selectedDate && _countFor != selectedDate) {
-      _countFor = selectedDate;
-      final saved = ledger.savedPhysicalCash;
-      _physicalCashController.text = saved == null
-          ? ''
-          : (saved == saved.roundToDouble()
-              ? saved.toStringAsFixed(0)
-              : saved.toStringAsFixed(2));
-    }
+    if (ledger != null && ledger.date == selectedDate) _fillCount(ledger);
 
     final showForm =
         ledger != null && !ledger.dayUnknown && !ledger.isLocked && (!ledger.hasOpening || _editingOpening);
@@ -904,6 +1047,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                         onTap: () => _pickDate(selectedDate),
                         child: Container(
                           height: 36,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
                           decoration: BoxDecoration(
                               color: Bl.well,
                               borderRadius: BorderRadius.circular(999)),
@@ -913,9 +1057,15 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                               const BlIcon(_calendarIcon,
                                   size: 18, color: _grey),
                               const SizedBox(width: 8),
-                              Text(dayBookDateLabel(selectedDate),
-                                  style:
-                                      Bl.tight(13.5, w: FontWeight.w600)),
+                              // Large text shrinks to the bar, never runs over it.
+                              Flexible(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(dayBookDateLabel(selectedDate),
+                                      style:
+                                          Bl.tight(13.5, w: FontWeight.w600)),
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -1008,7 +1158,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                         style: Bl.inter(12.5, c: Bl.body, h: 1.45))
                     : BlSlide('Slide to lock day',
                         enabled: !_busy,
-                        onConfirmed: () => _closeDay(ledger, selectedDate)),
+                        onConfirmed: () => _closeDay(selectedDate)),
               ),
           ],
         ),
@@ -1037,4 +1187,76 @@ class _DashedBorder extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// A line that opens to the entries it adds up, by name. Nothing without any.
+class _OtherCash extends StatefulWidget {
+  final String label;
+  final double total;
+  final List<DayBookEntry> lines;
+  const _OtherCash(this.label, this.total, this.lines);
+
+  @override
+  State<_OtherCash> createState() => _OtherCashState();
+}
+
+class _OtherCashState extends State<_OtherCash> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.lines.isEmpty) return const SizedBox.shrink();
+    return Column(
+      children: [
+        Semantics(
+          button: true,
+          expanded: _open,
+          child: BlTap(
+            onTap: () => setState(() => _open = !_open),
+            child: Row(
+              children: [
+                Expanded(
+                    child: _DayBookScreenState._kv(
+                        '${widget.label} (${widget.lines.length})', dayBookMoney(widget.total))),
+                const SizedBox(width: 6),
+                RotatedBox(
+                    quarterTurns: _open ? 2 : 0,
+                    child: const BlIcon(BlIcons.chevronDown, size: 13, color: _grey)),
+              ],
+            ),
+          ),
+        ),
+        if (_open)
+          Container(
+            margin: const EdgeInsets.only(bottom: 6),
+            padding: const EdgeInsets.only(left: 12),
+            decoration: const BoxDecoration(border: Border(left: BorderSide(color: _rule, width: 2))),
+            child: Column(
+              children: [
+                for (final e in widget.lines)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(e.title, style: Bl.inter(13, c: Bl.body)),
+                              if (e.note != null) Text(e.note!, style: Bl.inter(12, c: _grey)),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Text(dayBookMoney(e.amount), style: Bl.tight(13.5, w: FontWeight.w600)),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
 }

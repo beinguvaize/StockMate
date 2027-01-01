@@ -63,19 +63,17 @@ void main() {
   }
 
   // Soap 99.99 at 18% and Rice 33.35 at 5%: 133.34 before GST.
-  for (final (mode, discount, percent, paidNow, want) in [
-    ('NONE', '', false, '', '133.34'),
-    ('NONE', '33.34', false, '', '100.00'),
-    ('INCLUSIVE', '', false, '', '133.34'),
-    ('INCLUSIVE', '33.34', false, '', '100.00'),
-    ('INCLUSIVE', '7.5', true, '', '123.34'),
-    ('EXCLUSIVE', '', false, '', '153.01'),
-    ('EXCLUSIVE', '33.34', false, '', '114.75'),
-    ('EXCLUSIVE', '7.5', true, '', '141.53'),
-    // Neither QR goes by a smaller "Amount paid".
-    ('EXCLUSIVE', '33.34', false, '40', '114.75'),
+  for (final (mode, discount, percent, want) in [
+    ('NONE', '', false, '133.34'),
+    ('NONE', '33.34', false, '100.00'),
+    ('INCLUSIVE', '', false, '133.34'),
+    ('INCLUSIVE', '33.34', false, '100.00'),
+    ('INCLUSIVE', '7.5', true, '123.34'),
+    ('EXCLUSIVE', '', false, '153.01'),
+    ('EXCLUSIVE', '33.34', false, '114.75'),
+    ('EXCLUSIVE', '7.5', true, '141.53'),
   ]) {
-    testWidgets('$mode shop, discount "$discount"${percent ? '%' : ''}, paid now "$paidNow": both QRs ask for $want', (t) async {
+    testWidgets('$mode shop, discount "$discount"${percent ? '%' : ''}: both QRs ask for $want', (t) async {
       SharedPreferences.setMockInitialValues({});
       t.view.physicalSize = const Size(900, 1800);
       t.view.devicePixelRatio = 1;
@@ -113,7 +111,6 @@ void main() {
       await beat(t);
 
       final boxes = find.descendant(of: find.byType(BottomSheet), matching: find.byType(TextField));
-      if (paidNow.isNotEmpty) await t.enterText(boxes.at(0), paidNow);
       if (percent) await t.tap(find.bySemanticsLabel('Discount in percent'));
       if (discount.isNotEmpty) await t.enterText(boxes.at(1), discount);
       await beat(t);

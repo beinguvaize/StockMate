@@ -457,6 +457,28 @@ void main() {
     }
   });
 
+  group('a cancelled bill', () {
+    Future<String> paper(String status, String payment, double paid) async => printed(await buildPosReceiptPdf(
+            Invoice(
+                id: 'INV-1', invoiceNumber: 'N1', clientName: 'Test Buyer', invoiceDate: '2026-12-20', status: status,
+                grandTotal: 500, paidAmount: paid, paymentStatus: payment, items: const [{'name': 'Rice', 'quantity': 1, 'rate': 500}]),
+            shop(null, {'invoice_terms': 'Payment due within 15 days.'}),
+            clientOutstanding: 300))
+        .join(' ');
+    for (final (payment, paid) in [('UNPAID', 0.0), ('PARTIAL', 200.0), ('PAID', 500.0)]) {
+      test('$payment, then cancelled: marked, nothing due, no QR', () async {
+        final gone = await paper('CANCELLED', payment, paid);
+        expect(gone, contains('VOIDED'));
+        expect(gone, isNot(contains('sample@upi')));
+        expect(gone, isNot(matches(RegExp('payment due|still due|owe now|scan to pay|[*] PAID', caseSensitive: false))));
+        final live = await paper('ISSUED', payment, paid);
+        expect(live, isNot(contains('VOIDED')));
+        expect(live, contains('sample@upi'));
+        if (payment != 'PAID') expect(live, allOf(contains('PAYMENT DUE'), contains('Scan to pay'), contains('Payment due')));
+      });
+    }
+  });
+
   group('what the paper says', () {
     Invoice bill(List<Map<String, dynamic>> items) => Invoice(
         id: 'SAL-1-abc', clientName: 'Test Buyer', invoiceDate: '2026-12-20',

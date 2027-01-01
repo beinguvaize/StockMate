@@ -23,7 +23,9 @@ import 'package:mobile_app/core/sync/shop_sync_settings.dart';
 import 'package:mobile_app/core/sync/sync_strings.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart';
 import 'package:mobile_app/features/dashboard/presentation/widgets/dash_canvas.dart';
+import 'package:mobile_app/core/design/bl_widgets.dart' show BlRoundButton;
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
+import 'package:mobile_app/features/sales/data/models/sale.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart';
 import 'package:mobile_app/features/refunds/data/refund_rules.dart'
     show kReturnBeforeDispatchText;
@@ -368,6 +370,67 @@ void main() {
       await ids.close();
     });
 
+    testUi('a voided bill, payment status PENDING: marked Voided, no payment offered', (tester) async {
+      final voided = Invoice.fromSale(Sale.fromJson(const {
+        'id': 'SAL-4268', 'paymentMethod': 'UPI', 'paymentStatus': 'PENDING', 'totalAmount': 3750, 'paidAmount': 0,
+        'voided_at': '2026-12-20T10:00:00Z',
+        'items': [{'name': 'Sugar 1 kg', 'quantity': 10, 'rate': 46}],
+      }));
+      await pump(tester, InvoiceDetailScreen(invoice: voided), base(owner));
+      expect(find.text('Voided'), findsWidgets);
+      expect(find.text('Record payment'), findsNothing);
+      expect(find.text('Pending'), findsNothing);
+    });
+
+    for (final (what, paid, status) in [('part paid', 1000, 'PARTIAL'), ('unpaid', 0, 'UNPAID')]) {
+      testUi('a $what bill, voided, with a due date: nothing due on the screen', (tester) async {
+        Invoice inv(String s) => Invoice.fromJson({
+              'id': 'INV-4268', 'invoice_number': 'N1', 'grand_total': 3750, 'paid_amount': paid, 'payment_status': status,
+              'status': s, 'invoice_date': '2026-12-20', 'due_date': '2026-12-30',
+              'items': [{'name': 'Sugar 1 kg', 'quantity': 10, 'rate': 46}],
+            });
+        await pump(tester, InvoiceDetailScreen(invoice: inv('CANCELLED')), base(owner));
+        expect(find.text('Voided'), findsWidgets);
+        for (final w in ['balance', 'Balance due', 'Due ']) {
+          expect(find.textContaining(w), findsNothing, reason: w);
+        }
+        await pump(tester, InvoiceDetailScreen(key: UniqueKey(), invoice: inv('ISSUED')), base(owner));
+        expect(find.textContaining('balance'), findsWidgets);
+        expect(find.textContaining('Due '), findsOneWidget);
+        expect(find.text('Balance due (this bill)'), paid > 0 ? findsOneWidget : findsNothing);
+      });
+    }
+
+    for (final irn in ['NONE', 'FAILED', 'NOT_APPLICABLE']) {
+      testUi('IRN $irn: asked for on a live invoice, not on a cancelled one', (tester) async {
+        final ask = irn == 'FAILED' ? 'Retry' : 'Generate';
+        for (final (s, there) in [('ISSUED', findsWidgets), ('CANCELLED', findsNothing)]) {
+          await pump(tester, InvoiceDetailScreen(key: UniqueKey(), invoice: Invoice.fromJson({
+                'id': 'INV-4268', 'invoice_number': 'N1', 'grand_total': 3750, 'paid_amount': 0, 'payment_status': 'UNPAID',
+                'status': s, 'irn_status': irn, 'invoice_date': '2026-12-20',
+                'items': [{'name': 'Sugar 1 kg', 'quantity': 10, 'rate': 46}],
+              })), base(owner));
+          expect(find.text('E-invoice IRN'), findsOneWidget);
+          expect(find.textContaining(ask), there, reason: s);
+        }
+      });
+    }
+
+    testUi('a cancelled invoice can be printed, not shared', (tester) async {
+      for (final (s, there) in [('ISSUED', findsOneWidget), ('CANCELLED', findsNothing)]) {
+        await pump(tester, InvoiceDetailScreen(key: UniqueKey(), invoice: Invoice.fromJson({
+              'id': 'INV-4268', 'invoice_number': 'N1', 'grand_total': 3750, 'paid_amount': 0, 'payment_status': 'UNPAID',
+              'status': s, 'invoice_date': '2026-12-20',
+              'items': [{'name': 'Sugar 1 kg', 'quantity': 10, 'rate': 46}],
+            })), base(owner));
+        Finder button(String label) => find.byWidgetPredicate((w) => w is BlRoundButton && w.label == label);
+        expect(button('Share invoice'), there, reason: s);
+        expect(find.text('Share receipt'), there, reason: s);
+        expect(button('Print invoice'), findsOneWidget, reason: s);
+        expect(find.text('Counter receipt'), findsOneWidget, reason: s);
+      }
+    });
+
     testUi('a bill that is not waiting looks exactly as before', (tester) async {
       await pump(tester, InvoiceDetailScreen(invoice: bill()), base(owner));
       expect(find.text(SyncStrings.notSentYet), findsNothing);
@@ -413,6 +476,23 @@ void main() {
         expect(find.byKey(const Key('bill-return-held')), findsNothing);
         expect(find.text(kReturnBeforeDispatchText), findsNothing);
       }
+    });
+
+    testUi('a voided bill: no return and no tax invoice on it', (tester) async {
+      Invoice sale(String status) => Invoice(
+            id: 'SAL-D1', grandTotal: 920, paymentStatus: status,
+            fulfillmentStatus: 'FULFILLED', clientName: 'Ravi Kumar',
+            items: const [{'name': 'Sugar 1 kg', 'quantity': 20, 'rate': 46}],
+          );
+      for (final s in ['VOIDED', 'VOID', 'CANCELLED']) {
+        await pump(tester, InvoiceDetailScreen(key: UniqueKey(), invoice: sale(s)), base(owner));
+        expect(find.text('Process return'), findsNothing, reason: s);
+        expect(find.text('Issue a tax invoice for this sale'), findsNothing, reason: s);
+        expect(find.text('Record payment'), findsNothing, reason: s);
+      }
+      await pump(tester, InvoiceDetailScreen(key: UniqueKey(), invoice: sale('PAID')), base(owner));
+      expect(find.text('Process return'), findsOneWidget);
+      expect(find.text('Issue a tax invoice for this sale'), findsOneWidget);
     });
 
     testUi('an invoices row: the status is read from its bill', (tester) async {

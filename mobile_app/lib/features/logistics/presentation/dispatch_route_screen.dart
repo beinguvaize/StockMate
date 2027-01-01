@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/location/location_service.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 
 /// DispatchRouteScreen — start a delivery route for a vehicle.
 /// Mirrors the web dispatchRoute flow: picks a driver + pending delivery
@@ -64,7 +65,7 @@ class _DispatchRouteScreenState extends ConsumerState<DispatchRouteScreen> {
       // Pending delivery invoices
       final invs = await supabase
           .from('invoices')
-          .select('id, client_name, grand_total, delivery_address').isFilter('deleted_at', null)
+          .select('id, client_name, grand_total, delivery_address, status, payment_status').isFilter('deleted_at', null)
           .eq('tenant_id', tenantId)
           .eq('delivery_status', 'PENDING');
 
@@ -103,7 +104,8 @@ class _DispatchRouteScreenState extends ConsumerState<DispatchRouteScreen> {
 
       setState(() {
         _drivers = List<Map<String, dynamic>>.from(emps);
-        _invoices = List<Map<String, dynamic>>.from(invs);
+        // Its bill was voided: nothing to deliver.
+        _invoices = [for (final i in invs) if (!Invoice.fromJson(i).isVoided) i];
         _loadedStock = loaded;
         _loading = false;
       });

@@ -35,8 +35,7 @@ List<_OpenBill> _openBills(List<Sale> sales, Client client, DateTime now) {
   for (final s in sales) {
     if (s.shopId != client.id) continue;
     final st = (s.paymentStatus ?? '').toUpperCase();
-    if (st == 'PAID' || st == 'VOIDED' || st == 'FAILED') continue;
-    if ((s.status ?? '').toUpperCase() == 'VOIDED') continue;
+    if (s.isVoided || st == 'PAID' || st == 'FAILED') continue;
     final due = (s.totalAmount ?? 0) - (s.paidAmount ?? 0);
     if (due <= 0.5) continue;
     final date = s.date == null ? null : DateTime.tryParse(s.date!);

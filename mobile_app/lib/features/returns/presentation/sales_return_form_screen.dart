@@ -717,9 +717,9 @@ class _SalesReturnFormScreenState
     final open = [
       for (final s in sales)
         if (s.shopId == cid &&
-            !const ['PAID', 'VOIDED', 'FAILED']
+            !s.isVoided &&
+            !const ['PAID', 'FAILED']
                 .contains((s.paymentStatus ?? '').toUpperCase()) &&
-            (s.status ?? '').toUpperCase() != 'VOIDED' &&
             (s.totalAmount ?? 0) - (s.paidAmount ?? 0) > 0.5)
           s
     ];

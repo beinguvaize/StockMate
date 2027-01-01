@@ -71,6 +71,21 @@ class DayBookEntry {
   });
 }
 
+/// The cash carried into a day nobody opened (the web's carriedOpening,
+/// src/lib/dayBook.js): the last CLOSED day's count, or its closing when nobody
+/// counted, plus what every day since put into the drawer and took out of it.
+class CarriedOpening {
+  final double opening;
+
+  /// The closed day it starts from, and whether that day's cash was counted.
+  final String from;
+  final bool counted;
+
+  /// The days since changed the figure.
+  final bool moved;
+  const CarriedOpening({required this.opening, required this.from, required this.counted, required this.moved});
+}
+
 class DayBookLedger {
   final String date;
   final double openingBal;
@@ -101,13 +116,27 @@ class DayBookLedger {
   /// are in [cashOut]; UPI and bank ones are shown but not from the drawer.
   final double cashReversed;
   final double bankReversed;
+
+  /// What else moved the drawer (otherCashRows): in is in [cashIn], out in
+  /// [cashOut]. The entries themselves, by name, are [otherIn] and [otherOut].
+  final double otherCashIn;
+  final double otherCashOut;
+  final List<DayBookEntry> otherIn;
+  final List<DayBookEntry> otherOut;
   final double closingBal;
   final bool isLocked;
   final DateTime? closedAt;
   final bool hasOpening;
   final double? savedPhysicalCash;
   final double? savedVariance;
-  final double? prevClosing;
+
+  /// What a day nobody opened starts with; null when no day before it was
+  /// closed, or it could not be worked out.
+  final CarriedOpening? carried;
+
+  /// Why none is offered when entries of the days before are still on this
+  /// phone only: which, in words ("1 purchase").
+  final String? carriedWaits;
   final List<DayBookEntry> entries;
 
   /// True when the figures came from the local cache because the server could
@@ -121,6 +150,10 @@ class DayBookLedger {
   /// have not reached the server yet. They are included (it is the cashier's
   /// drawer), but the screen says how many so nobody mistakes them for books.
   final int unsyncedEntries;
+
+  /// What `day_book_stamp` said when this day was read, sent with a close: the
+  /// server refuses one whose figures changed since. Null when it did not answer.
+  final String? stamp;
 
   /// True when this day's own day_book row could not be read: it may already
   /// be open or closed, so neither is offered and no opening is shown.
@@ -137,16 +170,20 @@ class DayBookLedger {
     this.totalPurchPaid = 0, this.cashOut = 0,
     this.cashRefunds = 0, this.bankRefunds = 0, this.refundsRead = true,
     this.cashReversed = 0, this.bankReversed = 0,
+    this.otherCashIn = 0, this.otherCashOut = 0,
+    this.otherIn = const [], this.otherOut = const [],
     required this.closingBal,
     required this.isLocked,
     this.closedAt,
     required this.hasOpening,
     this.savedPhysicalCash,
     this.savedVariance,
-    this.prevClosing,
+    this.carried,
+    this.carriedWaits,
     this.entries = const [],
     this.fromCache = false,
     this.unsyncedEntries = 0,
+    this.stamp,
     this.dayUnknown = false,
   });
 
