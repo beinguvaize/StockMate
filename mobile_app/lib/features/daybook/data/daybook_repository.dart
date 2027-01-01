@@ -68,6 +68,23 @@ class DaybookRepository {
     }
   }
 
+  /// Drawer cash that reached the cash book for days closed before [date], or,
+  /// for a closed day, what it was closed with (20270316). Null when there is
+  /// none to tell: an older server, a day closed before it, or no answer.
+  Future<double?> readLate(String tenantId, String date) async {
+    try {
+      final late = await _client.rpc('day_book_late_cash', get: true, params: {
+        'p_tenant_id': tenantId,
+        'p_date': date,
+        'p_location_id': allStoresLocationId,
+      });
+      return late == null ? null : _amount(late);
+    } catch (e) {
+      debugPrint('[daybook] could not ask what arrived after the close: $e');
+      return null;
+    }
+  }
+
   /// Money entries of this phone not delivered yet, in words; null for none.
   Future<String?> stillOwed(String tenantId) async => _db == null ? null : moneyOwed(_db, tenantId);
 
@@ -235,6 +252,7 @@ class DaybookRepository {
     Future<void> Function()? send,
   }) async {
     final stamp = await readStamp(tenantId, date);
+    final lateAsked = readLate(tenantId, date);
     // The day's own row, always asked for after the stamp: the list can be
     // older, and its count would then be closed over the newer one the stamp
     // covers. Unread, the list's row is only shown: no count and no close.
@@ -369,10 +387,13 @@ class DaybookRepository {
         : await _readVoidedBillIds(tenantId, billIdsToCheck(saleLedger, sales));
 
     final carried = await carrying;
+    final late = await lateAsked ?? 0;
     return computeDayBookLedger(
       voidedBillIds: voidedBillIds,
       date: date,
       openingBal: openingBal,
+      lateCash: late,
+      lateFrom: late == 0 ? null : dayBookList.where((r) => r.isClosed && r.date.compareTo(date) < 0).map((r) => r.date).fold<String?>(null, (a, d) => a == null || d.compareTo(a) > 0 ? d : a),
       isLocked: isLocked,
       rec: rec,
       hasOpening: hasOpening,
@@ -433,6 +454,8 @@ class DaybookRepository {
 DayBookLedger computeDayBookLedger({
   required String date,
   required double openingBal,
+  double lateCash = 0,
+  String? lateFrom,
   required bool isLocked,
   required DayBookRecord? rec,
   required bool hasOpening,
@@ -563,7 +586,7 @@ DayBookLedger computeDayBookLedger({
   final bankIn = addUp([bankSales, bankCollect]);
   final cashOut = addUp([cashExpenses, cashPurchPaid, cashSupPay, cashRefunds, cashReversed, otherCashOut]);
   final totalPurchPaid = addUp([cashPurchPaid, bankPurchPaid, cashSupPay, bankSupPay]);
-  final closingBal = addUp([openingBal, cashIn, -cashOut]);
+  final closingBal = addUp([openingBal, lateCash, cashIn, -cashOut]);
 
   // Lines of a voided bill are marked (the web's rule, dayBookView.js).
   final voidedIds = <String>{
@@ -831,7 +854,7 @@ DayBookLedger computeDayBookLedger({
 
   // Running balance: each line's drawer effect, the same figures the totals
   // add up, so the last balance is the closing on every day.
-  double running = openingBal;
+  double running = addUp([openingBal, lateCash]);
   for (final e in entries) {
     running = addUp([running, effect[e] ?? 0]);
     e.runningBalance = running;
@@ -846,6 +869,7 @@ DayBookLedger computeDayBookLedger({
     stamp: stamp,
     date: date,
     openingBal: openingBal,
+    lateCash: lateCash, lateFrom: lateFrom,
     cashSales: cashSales, bankSales: bankSales, creditSales: creditSales,
     cashCollect: cashCollect, bankCollect: bankCollect,
     cashIn: cashIn, bankIn: bankIn,

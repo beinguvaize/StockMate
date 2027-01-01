@@ -641,6 +641,21 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
           ),
         ),
       ),
+      if (ledger.lateCash != 0)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _kv('Arrived after the close',
+                  '${ledger.lateCash < 0 ? '−' : '+'} ${dayBookMoney(ledger.lateCash.abs())}',
+                  color: ledger.lateCash < 0 ? Bl.redDeep : _greenDeep),
+              Text(
+                  'Bills, payments or changes dated ${ledger.lateFrom == null ? 'on a closed day' : '${dayBookDateLabel(ledger.lateFrom!, year: false)} or before'}, saved after the day was closed',
+                  style: Bl.inter(12, c: _grey)),
+            ],
+          ),
+        ),
       if (ledger.isLocked)
         Padding(
           padding: const EdgeInsets.fromLTRB(18, 10, 18, 0),
