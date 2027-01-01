@@ -731,6 +731,13 @@ void main() {
     expect([box.left > bar.left, box.right < bar.right], [true, true]);
   });
 
+  check('the interest inside a loan payment is not called cash', (t) async {
+    server.add('expenses', {'id': 'EXP-EMI-1', 'amount': 20, 'category': 'Interest', 'note': 'Loan interest · Shop loan', 'payment_method': 'LOAN_EMI'});
+    await open(t, []);
+    await t.scrollUntilVisible(find.textContaining(' · Loan payment · '), 200, scrollable: find.byType(Scrollable).first);
+    expect(find.textContaining(' · Loan payment · '), findsOneWidget);
+  });
+
   check('no bill refused: no such line', (t) async {
     await open(t, [bill('SAL-1', 500, 300)]);
     await slide(t);

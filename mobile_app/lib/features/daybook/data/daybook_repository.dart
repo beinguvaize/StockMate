@@ -201,7 +201,7 @@ class DaybookRepository {
             if (between('${r['date']}'.split('T').first)) r
         ];
     final (expenses, collections, supplierPayments, refunds, cashBook, accounts) = await (
-      read('expenses', 'amount, payment_method, category, note'),
+      read('expenses', 'amount, payment_method'),
       read('client_payments', 'amount, payment_method'),
       read('supplier_payments', 'amount, payment_method'),
       read('client_refunds', 'amount, method').catchError(
@@ -520,7 +520,7 @@ DayBookLedger computeDayBookLedger({
     final amt = (e['amount'] as num?)?.toDouble() ?? 0;
     totalExpenses = addUp([totalExpenses, amt]);
     final m = ((e['payment_method'] as String?) ?? 'CASH').toUpperCase();
-    if (m == 'CASH' && !isLoanInterest(e)) cashExpenses = addUp([cashExpenses, amt]);
+    if (m == 'CASH') cashExpenses = addUp([cashExpenses, amt]);
   }
 
   // The web's rule (dayBookView.js): cash or bank by how it was paid.
@@ -713,7 +713,7 @@ DayBookLedger computeDayBookLedger({
       methodLabel: ((e['payment_method'] as String?) ?? 'CASH').toUpperCase(),
       amount: (e['amount'] as num?)?.toDouble() ?? 0,
       createdAt: DateTime.tryParse(e['created_at'] as String? ?? '') ?? DateTime.now(),
-    ), ((e['payment_method'] as String?) ?? 'CASH').toUpperCase() == 'CASH' && !isLoanInterest(e)
+    ), ((e['payment_method'] as String?) ?? 'CASH').toUpperCase() == 'CASH'
         ? -((e['amount'] as num?)?.toDouble() ?? 0)
         : 0);
   }

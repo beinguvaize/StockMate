@@ -908,6 +908,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
       MethodKind.cash => 'Cash',
       MethodKind.bank => 'Bank',
       MethodKind.credit => 'Credit · not cash',
+      MethodKind.other when e.methodLabel == 'LOAN_EMI' => 'Loan payment',
       MethodKind.other => e.methodLabel.isEmpty
           ? 'Other'
           : '${e.methodLabel[0]}${e.methodLabel.substring(1).toLowerCase()}',

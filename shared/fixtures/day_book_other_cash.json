@@ -1,5 +1,5 @@
 {
- "about": "Day Book: cash that moved the drawer outside its other lists (transfers, loan payments, entries by hand, staff advances). Read by the web (src/lib/dayBookOtherCash.test.js) and the phone (mobile_app/test/daybook_other_cash_test.dart), so both work it out alike. `lines` are [title, note, amount, running balance].",
+ "about": "Day Book: cash that moved the drawer outside its other lists (transfers, loan payments, entries by hand, staff advances). Read by the web (src/lib/dayBookOtherCash.test.js) and the phone (mobile_app/test/daybook_other_cash_test.dart), so both work it out alike. `bankOut`: money out of the bank, which only the web adds up. `lines` are [title, note, amount, running balance].",
  "carry": [
   {
    "name": "every kind of other cash, over two days, is carried",
@@ -7,7 +7,7 @@
    "rows": {
     "day_book": [
      {
-      "id": "DB54",
+      "id": "DB63",
       "tenant_id": "T1",
       "date": "2026-12-01",
       "created_at": "2026-12-01T09:00:00Z",
@@ -50,7 +50,7 @@
     ],
     "account_transactions": [
      {
-      "id": "ATX55",
+      "id": "ATX64",
       "tenant_id": "T1",
       "date": "2026-12-02",
       "created_at": "2026-12-02T09:00:00Z",
@@ -64,7 +64,7 @@
       "counter_account_id": "BANK1"
      },
      {
-      "id": "ATX56",
+      "id": "ATX65",
       "tenant_id": "T1",
       "date": "2026-12-02",
       "created_at": "2026-12-02T09:00:00Z",
@@ -78,7 +78,7 @@
       "counter_account_id": "CASH1"
      },
      {
-      "id": "ATX57",
+      "id": "ATX66",
       "tenant_id": "T1",
       "date": "2026-12-03",
       "created_at": "2026-12-03T09:00:00Z",
@@ -92,7 +92,7 @@
       "counter_account_id": "CASH1"
      },
      {
-      "id": "ATX58",
+      "id": "ATX67",
       "tenant_id": "T1",
       "date": "2026-12-03",
       "created_at": "2026-12-03T09:00:00Z",
@@ -106,7 +106,7 @@
       "counter_account_id": "BANK1"
      },
      {
-      "id": "ATX60",
+      "id": "ATX69",
       "tenant_id": "T1",
       "date": "2026-12-02",
       "created_at": "2026-12-02T09:00:00Z",
@@ -120,7 +120,7 @@
       "counter_account_id": null
      },
      {
-      "id": "ATX61",
+      "id": "ATX70",
       "tenant_id": "T1",
       "date": "2026-12-03",
       "created_at": "2026-12-03T09:00:00Z",
@@ -134,7 +134,7 @@
       "counter_account_id": null
      },
      {
-      "id": "ATX62",
+      "id": "ATX71",
       "tenant_id": "T1",
       "date": "2026-12-03",
       "created_at": "2026-12-03T09:00:00Z",
@@ -148,7 +148,7 @@
       "counter_account_id": null
      },
      {
-      "id": "ATX63",
+      "id": "ATX72",
       "tenant_id": "T1",
       "date": "2026-12-02",
       "created_at": "2026-12-02T09:00:00Z",
@@ -164,13 +164,13 @@
     ],
     "expenses": [
      {
-      "id": "EXP59",
+      "id": "EXP68",
       "tenant_id": "T1",
       "date": "2026-12-02",
       "created_at": "2026-12-02T09:00:01Z",
       "deleted_at": null,
       "amount": 20,
-      "payment_method": "CASH",
+      "payment_method": "LOAN_EMI",
       "category": "Interest",
       "note": "Loan interest · Shop loan"
      }
@@ -184,12 +184,12 @@
    }
   },
   {
-   "name": "other cash of the closed day and of the day itself, and its close difference, are not carried",
-   "date": "2026-12-03",
+   "name": "an older loan payment over the days between: both its rows",
+   "date": "2026-12-04",
    "rows": {
     "day_book": [
      {
-      "id": "DB64",
+      "id": "DB73",
       "tenant_id": "T1",
       "date": "2026-12-01",
       "created_at": "2026-12-01T09:00:00Z",
@@ -232,7 +232,91 @@
     ],
     "account_transactions": [
      {
-      "id": "ATX65",
+      "id": "ATX75",
+      "tenant_id": "T1",
+      "date": "2026-12-02",
+      "created_at": "2026-12-02T09:00:00Z",
+      "ref_type": "LOAN_EMI",
+      "ref_id": "LOAN1",
+      "amount": 300,
+      "mode": "CASH",
+      "direction": "OUT",
+      "note": "Loan payment · Shop loan (int ₹20 + prin ₹280)",
+      "account_id": "CASH1",
+      "counter_account_id": null
+     }
+    ],
+    "expenses": [
+     {
+      "id": "EXP74",
+      "tenant_id": "T1",
+      "date": "2026-12-02",
+      "created_at": "2026-12-02T09:00:01Z",
+      "deleted_at": null,
+      "amount": 20,
+      "payment_method": "CASH",
+      "category": "Interest",
+      "note": "Loan interest · Shop loan"
+     }
+    ]
+   },
+   "expect": {
+    "opening": 680,
+    "from": "2026-12-01",
+    "counted": true,
+    "moved": true
+   }
+  },
+  {
+   "name": "other cash of the closed day and of the day itself, and its close difference, are not carried",
+   "date": "2026-12-03",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB76",
+      "tenant_id": "T1",
+      "date": "2026-12-01",
+      "created_at": "2026-12-01T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 900,
+      "closing_balance": 1000,
+      "physical_cash": 1000,
+      "is_closed": true
+     }
+    ],
+    "accounts": [
+     {
+      "id": "BANK1",
+      "tenant_id": "T1",
+      "name": "Main bank",
+      "type": "BANK",
+      "is_default": true,
+      "created_at": "2026-11-01T09:00:00Z",
+      "deleted_at": null
+     },
+     {
+      "id": "CASH1",
+      "tenant_id": "T1",
+      "name": "Shop cash",
+      "type": "CASH",
+      "is_default": false,
+      "created_at": "2026-11-02T09:00:00Z",
+      "deleted_at": null
+     },
+     {
+      "id": "LOAN1",
+      "tenant_id": "T1",
+      "name": "Shop loan",
+      "type": "LOAN",
+      "is_default": false,
+      "created_at": "2026-11-03T09:00:00Z",
+      "deleted_at": null
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX77",
       "tenant_id": "T1",
       "date": "2026-12-01",
       "created_at": "2026-12-01T09:00:00Z",
@@ -246,7 +330,7 @@
       "counter_account_id": null
      },
      {
-      "id": "ATX66",
+      "id": "ATX78",
       "tenant_id": "T1",
       "date": "2026-12-01",
       "created_at": "2026-12-01T09:00:00Z",
@@ -260,7 +344,7 @@
       "counter_account_id": null
      },
      {
-      "id": "ATX67",
+      "id": "ATX79",
       "tenant_id": "T1",
       "date": "2026-12-02",
       "created_at": "2026-12-02T09:00:00Z",
@@ -274,7 +358,7 @@
       "counter_account_id": null
      },
      {
-      "id": "ATX68",
+      "id": "ATX80",
       "tenant_id": "T1",
       "date": "2026-12-03",
       "created_at": "2026-12-03T09:00:00Z",
@@ -577,7 +661,7 @@
    }
   },
   {
-   "name": "a loan paid from the drawer: the full amount once, whatever mode the row says",
+   "name": "a loan paid from the drawer: the full amount once, its interest inside it",
    "date": "2026-12-05",
    "rows": {
     "day_book": [
@@ -632,7 +716,7 @@
       "ref_type": "LOAN_EMI",
       "ref_id": "LOAN1",
       "amount": 300,
-      "mode": "BANK",
+      "mode": "CASH",
       "direction": "OUT",
       "note": "Loan payment · Shop loan (int ₹20 + prin ₹280)",
       "account_id": "CASH1",
@@ -647,7 +731,7 @@
       "created_at": "2026-12-05T09:00:01Z",
       "deleted_at": null,
       "amount": 20,
-      "payment_method": "BANK",
+      "payment_method": "LOAN_EMI",
       "category": "Interest",
       "note": "Loan interest · Shop loan"
      }
@@ -671,10 +755,11 @@
       700
      ]
     ]
-   }
+   },
+   "bankOut": 0
   },
   {
-   "name": "the same with its interest written as cash",
+   "name": "an older one: its interest left the bank on its own row",
    "date": "2026-12-05",
    "rows": {
     "day_book": [
@@ -729,7 +814,7 @@
       "ref_type": "LOAN_EMI",
       "ref_id": "LOAN1",
       "amount": 300,
-      "mode": "CASH",
+      "mode": "BANK",
       "direction": "OUT",
       "note": "Loan payment · Shop loan (int ₹20 + prin ₹280)",
       "account_id": "CASH1",
@@ -744,7 +829,7 @@
       "created_at": "2026-12-05T09:00:01Z",
       "deleted_at": null,
       "amount": 20,
-      "payment_method": "CASH",
+      "payment_method": "BANK",
       "category": "Interest",
       "note": "Loan interest · Shop loan"
      }
@@ -763,15 +848,16 @@
      ],
      [
       "Interest",
-      "Loan interest · Shop loan · inside the loan payment",
+      "Loan interest · Shop loan",
       20,
       700
      ]
     ]
-   }
+   },
+   "bankOut": 20
   },
   {
-   "name": "the same with its interest marked as the loan payment's",
+   "name": "an older one: its interest left the drawer on its own row",
    "date": "2026-12-05",
    "rows": {
     "day_book": [
@@ -841,14 +927,14 @@
       "created_at": "2026-12-05T09:00:01Z",
       "deleted_at": null,
       "amount": 20,
-      "payment_method": "LOAN_EMI",
+      "payment_method": "CASH",
       "category": "Interest",
       "note": "Loan interest · Shop loan"
      }
     ]
    },
    "expect": {
-    "closing": 700,
+    "closing": 680,
     "otherIn": 0,
     "otherOut": 300,
     "lines": [
@@ -860,15 +946,16 @@
      ],
      [
       "Interest",
-      "Loan interest · Shop loan · inside the loan payment",
+      "Loan interest · Shop loan",
       20,
-      700
+      680
      ]
     ]
-   }
+   },
+   "bankOut": 0
   },
   {
-   "name": "a loan paid from the bank does not touch the drawer",
+   "name": "a loan paid from the bank (BANK): neither the payment nor its interest touches the drawer",
    "date": "2026-12-05",
    "rows": {
     "day_book": [
@@ -938,7 +1025,7 @@
       "created_at": "2026-12-05T09:00:01Z",
       "deleted_at": null,
       "amount": 20,
-      "payment_method": "BANK",
+      "payment_method": "LOAN_EMI",
       "category": "Interest",
       "note": "Loan interest · Shop loan"
      }
@@ -956,7 +1043,284 @@
       1000
      ]
     ]
-   }
+   },
+   "bankOut": 0
+  },
+  {
+   "name": "a loan paid from the bank (UPI): neither the payment nor its interest touches the drawer",
+   "date": "2026-12-05",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB24",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 1000,
+      "closing_balance": 0,
+      "physical_cash": null,
+      "is_closed": false
+     }
+    ],
+    "accounts": [
+     {
+      "id": "BANK1",
+      "tenant_id": "T1",
+      "name": "Main bank",
+      "type": "BANK",
+      "is_default": true,
+      "created_at": "2026-11-01T09:00:00Z",
+      "deleted_at": null
+     },
+     {
+      "id": "CASH1",
+      "tenant_id": "T1",
+      "name": "Shop cash",
+      "type": "CASH",
+      "is_default": false,
+      "created_at": "2026-11-02T09:00:00Z",
+      "deleted_at": null
+     },
+     {
+      "id": "LOAN1",
+      "tenant_id": "T1",
+      "name": "Shop loan",
+      "type": "LOAN",
+      "is_default": false,
+      "created_at": "2026-11-03T09:00:00Z",
+      "deleted_at": null
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX23",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "ref_type": "LOAN_EMI",
+      "ref_id": "LOAN1",
+      "amount": 300,
+      "mode": "UPI",
+      "direction": "OUT",
+      "note": "Loan payment · Shop loan (int ₹20 + prin ₹280)",
+      "account_id": "BANK1",
+      "counter_account_id": null
+     }
+    ],
+    "expenses": [
+     {
+      "id": "EXP22",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:01Z",
+      "deleted_at": null,
+      "amount": 20,
+      "payment_method": "LOAN_EMI",
+      "category": "Interest",
+      "note": "Loan interest · Shop loan"
+     }
+    ]
+   },
+   "expect": {
+    "closing": 1000,
+    "otherIn": 0,
+    "otherOut": 0,
+    "lines": [
+     [
+      "Interest",
+      "Loan interest · Shop loan · inside the loan payment",
+      20,
+      1000
+     ]
+    ]
+   },
+   "bankOut": 0
+  },
+  {
+   "name": "a loan paid from the bank (CARD): neither the payment nor its interest touches the drawer",
+   "date": "2026-12-05",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB27",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 1000,
+      "closing_balance": 0,
+      "physical_cash": null,
+      "is_closed": false
+     }
+    ],
+    "accounts": [
+     {
+      "id": "BANK1",
+      "tenant_id": "T1",
+      "name": "Main bank",
+      "type": "BANK",
+      "is_default": true,
+      "created_at": "2026-11-01T09:00:00Z",
+      "deleted_at": null
+     },
+     {
+      "id": "CASH1",
+      "tenant_id": "T1",
+      "name": "Shop cash",
+      "type": "CASH",
+      "is_default": false,
+      "created_at": "2026-11-02T09:00:00Z",
+      "deleted_at": null
+     },
+     {
+      "id": "LOAN1",
+      "tenant_id": "T1",
+      "name": "Shop loan",
+      "type": "LOAN",
+      "is_default": false,
+      "created_at": "2026-11-03T09:00:00Z",
+      "deleted_at": null
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX26",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "ref_type": "LOAN_EMI",
+      "ref_id": "LOAN1",
+      "amount": 300,
+      "mode": "CARD",
+      "direction": "OUT",
+      "note": "Loan payment · Shop loan (int ₹20 + prin ₹280)",
+      "account_id": "BANK1",
+      "counter_account_id": null
+     }
+    ],
+    "expenses": [
+     {
+      "id": "EXP25",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:01Z",
+      "deleted_at": null,
+      "amount": 20,
+      "payment_method": "LOAN_EMI",
+      "category": "Interest",
+      "note": "Loan interest · Shop loan"
+     }
+    ]
+   },
+   "expect": {
+    "closing": 1000,
+    "otherIn": 0,
+    "otherOut": 0,
+    "lines": [
+     [
+      "Interest",
+      "Loan interest · Shop loan · inside the loan payment",
+      20,
+      1000
+     ]
+    ]
+   },
+   "bankOut": 0
+  },
+  {
+   "name": "an older one paid from the bank",
+   "date": "2026-12-05",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB30",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 1000,
+      "closing_balance": 0,
+      "physical_cash": null,
+      "is_closed": false
+     }
+    ],
+    "accounts": [
+     {
+      "id": "BANK1",
+      "tenant_id": "T1",
+      "name": "Main bank",
+      "type": "BANK",
+      "is_default": true,
+      "created_at": "2026-11-01T09:00:00Z",
+      "deleted_at": null
+     },
+     {
+      "id": "CASH1",
+      "tenant_id": "T1",
+      "name": "Shop cash",
+      "type": "CASH",
+      "is_default": false,
+      "created_at": "2026-11-02T09:00:00Z",
+      "deleted_at": null
+     },
+     {
+      "id": "LOAN1",
+      "tenant_id": "T1",
+      "name": "Shop loan",
+      "type": "LOAN",
+      "is_default": false,
+      "created_at": "2026-11-03T09:00:00Z",
+      "deleted_at": null
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX29",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "ref_type": "LOAN_EMI",
+      "ref_id": "LOAN1",
+      "amount": 300,
+      "mode": "BANK",
+      "direction": "OUT",
+      "note": "Loan payment · Shop loan (int ₹20 + prin ₹280)",
+      "account_id": "BANK1",
+      "counter_account_id": null
+     }
+    ],
+    "expenses": [
+     {
+      "id": "EXP28",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:01Z",
+      "deleted_at": null,
+      "amount": 20,
+      "payment_method": "BANK",
+      "category": "Interest",
+      "note": "Loan interest · Shop loan"
+     }
+    ]
+   },
+   "expect": {
+    "closing": 1000,
+    "otherIn": 0,
+    "otherOut": 0,
+    "lines": [
+     [
+      "Interest",
+      "Loan interest · Shop loan",
+      20,
+      1000
+     ]
+    ]
+   },
+   "bankOut": 20
   },
   {
    "name": "any other interest paid in cash is an expense as before",
@@ -964,7 +1328,7 @@
    "rows": {
     "day_book": [
      {
-      "id": "DB23",
+      "id": "DB32",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1007,7 +1371,7 @@
     ],
     "expenses": [
      {
-      "id": "EXP22",
+      "id": "EXP31",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1039,7 +1403,7 @@
    "rows": {
     "day_book": [
      {
-      "id": "DB26",
+      "id": "DB35",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1082,7 +1446,7 @@
     ],
     "account_transactions": [
      {
-      "id": "ATX24",
+      "id": "ATX33",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1096,7 +1460,7 @@
       "counter_account_id": null
      },
      {
-      "id": "ATX25",
+      "id": "ATX34",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T10:00:00Z",
@@ -1137,7 +1501,7 @@
    "rows": {
     "day_book": [
      {
-      "id": "DB29",
+      "id": "DB38",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1180,7 +1544,7 @@
     ],
     "account_transactions": [
      {
-      "id": "ATX27",
+      "id": "ATX36",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1194,7 +1558,7 @@
       "counter_account_id": null
      },
      {
-      "id": "ATX28",
+      "id": "ATX37",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T10:00:00Z",
@@ -1235,7 +1599,7 @@
    "rows": {
     "day_book": [
      {
-      "id": "DB31",
+      "id": "DB40",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1260,7 +1624,7 @@
     ],
     "account_transactions": [
      {
-      "id": "ATX30",
+      "id": "ATX39",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1288,7 +1652,7 @@
    "rows": {
     "day_book": [
      {
-      "id": "DB41",
+      "id": "DB50",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1331,7 +1695,7 @@
     ],
     "client_payments": [
      {
-      "id": "CP35",
+      "id": "CP44",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1344,7 +1708,7 @@
     ],
     "account_transactions": [
      {
-      "id": "ATX36",
+      "id": "ATX45",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1357,7 +1721,7 @@
       "account_id": "CASH1"
      },
      {
-      "id": "ATX37",
+      "id": "ATX46",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1370,7 +1734,7 @@
       "account_id": "CASH1"
      },
      {
-      "id": "ATX38",
+      "id": "ATX47",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1383,12 +1747,12 @@
       "account_id": "CASH1"
      },
      {
-      "id": "ATX33",
+      "id": "ATX42",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
       "ref_type": "PURCHASE",
-      "ref_id": "PUR32",
+      "ref_id": "PUR41",
       "amount": 100,
       "mode": "CASH",
       "direction": "OUT",
@@ -1396,7 +1760,7 @@
       "account_id": "CASH1"
      },
      {
-      "id": "ATX40",
+      "id": "ATX49",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T10:00:00Z",
@@ -1411,7 +1775,7 @@
     ],
     "expenses": [
      {
-      "id": "EXP34",
+      "id": "EXP43",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1424,7 +1788,7 @@
     ],
     "purchases": [
      {
-      "id": "PUR32",
+      "id": "PUR41",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1436,7 +1800,7 @@
     ],
     "supplier_payments": [
      {
-      "id": "SP39",
+      "id": "SP48",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T10:00:00Z",
@@ -1461,7 +1825,7 @@
    "rows": {
     "day_book": [
      {
-      "id": "DB43",
+      "id": "DB52",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1504,7 +1868,7 @@
     ],
     "account_transactions": [
      {
-      "id": "ATX42",
+      "id": "ATX51",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1532,7 +1896,7 @@
    "rows": {
     "day_book": [
      {
-      "id": "DB46",
+      "id": "DB55",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1584,7 +1948,7 @@
     ],
     "account_transactions": [
      {
-      "id": "ATX44",
+      "id": "ATX53",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1598,7 +1962,7 @@
       "counter_account_id": "CASH1"
      },
      {
-      "id": "ATX45",
+      "id": "ATX54",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1633,7 +1997,7 @@
    "rows": {
     "day_book": [
      {
-      "id": "DB49",
+      "id": "DB58",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1685,7 +2049,7 @@
     ],
     "account_transactions": [
      {
-      "id": "ATX47",
+      "id": "ATX56",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1699,7 +2063,7 @@
       "counter_account_id": "CASH0"
      },
      {
-      "id": "ATX48",
+      "id": "ATX57",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1734,7 +2098,7 @@
    "rows": {
     "day_book": [
      {
-      "id": "DB51",
+      "id": "DB60",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1786,7 +2150,7 @@
     ],
     "account_transactions": [
      {
-      "id": "ATX50",
+      "id": "ATX59",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1814,7 +2178,7 @@
    "rows": {
     "day_book": [
      {
-      "id": "DB53",
+      "id": "DB62",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",
@@ -1839,7 +2203,7 @@
     ],
     "account_transactions": [
      {
-      "id": "ATX52",
+      "id": "ATX61",
       "tenant_id": "T1",
       "date": "2026-12-05",
       "created_at": "2026-12-05T09:00:00Z",

@@ -213,8 +213,8 @@ bool isCashIn(Map<String, dynamic> r) => '${r['direction'] ?? ''}'.toUpperCase()
   return note.isEmpty ? (title: 'Entry by hand', note: null) : (title: note, note: 'Entry by hand');
 }
 
-/// The interest a loan payment books as an expense. It is inside the payment,
-/// whose cash-book row holds the full amount, so the expense itself never
-/// moves the drawer.
-bool isLoanInterest(Map<String, dynamic> e) =>
-    e['category'] == 'Interest' && '${e['note'] ?? ''}'.startsWith('Loan interest · ');
+/// The interest of a loan payment, booked as an expense. It is inside the
+/// payment, whose cash-book row holds the full amount, so it is no money out of
+/// its own. An older payment's interest says BANK or CASH: that one has a
+/// cash-book row and did leave an account, as any expense.
+bool isLoanInterest(Map<String, dynamic> e) => '${e['payment_method'] ?? ''}'.toUpperCase() == 'LOAN_EMI';
