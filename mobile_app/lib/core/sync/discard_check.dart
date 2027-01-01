@@ -17,6 +17,7 @@
 //
 // The server's SELECT rule on these lists is `tenant_id = current_tenant_id()`.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:drift/drift.dart';
@@ -101,6 +102,10 @@ Map<String, dynamic> jobPayload(SyncMutation j) {
   }
 }
 
+/// A cancelling or a change of a bill names no shop. Only its row says whose it is.
+const _otherShop = 'the server does not show it in this shop, and it does not say which shop it is from. '
+    'Sign in to the shop it was made in';
+
 class _Kept implements Exception {
   const _Kept(this.why);
   final String why;
@@ -151,12 +156,14 @@ class AskingSyncService extends SyncService {
         throw const _Kept('it is not refused any more, so it may still be sent');
       }
       if (!await transport.isOnline()) throw const _Kept('there is no internet');
-      final shop = await _signedIn(payload['p_tenant_id'] ?? payload['tenant_id']);
+      final of = payload['p_tenant_id'] ?? payload['tenant_id'];
+      final shop = await _signedIn(of);
       final own = job.rpcName == 'process_sale' && id != null ? await _ownPayments(id) : const <SyncMutation>[];
 
       if (asked != null) {
         if (id == null || id.isEmpty) throw const _Kept('it has no id to ask the server about');
         final row = await look.row(asked.table, shop, id);
+        if (row == null && of == null) throw const _Kept(_otherShop);
         if (row != null && (asked.done == null || row[asked.done] != null)) return await _saved(job, asked.what, id, row);
         for (final p in own) {
           if (await look.row('client_payments', shop, jobPayload(p)['p_id'].toString()) != null) {
@@ -172,6 +179,9 @@ class AskingSyncService extends SyncService {
                 'Or correct the reason and press Retry');
           }
         }
+      } else if (of == null) {
+        final row = job.action == 'rpc' ? null : await look.row(job.targetTable, shop, '${payload['id']}');
+        if (row == null) throw const _Kept(_otherShop);
       }
 
       await db.transaction(() async {
@@ -243,7 +253,10 @@ class AskingSyncService extends SyncService {
             status: const Value(JobStatus.pending), attempts: const Value(0), nextAttemptAt: Value(DateTime.now())));
       }
     }
-    await sync(force: true);
+    // Not waited for: what it has to send can take minutes, and the answer is known.
+    unawaited(sync(force: true).catchError((Object e) {
+      debugPrint('[discard] what waits behind job=${job.id} was not sent; the next sync tries again: $e');
+    }));
     final done = askedIn(job)?.done != null;
     final amount = row['totalAmount'] ?? row['total_amount'] ?? row['amount'];
     return DiscardOutcome(DiscardKind.saved,

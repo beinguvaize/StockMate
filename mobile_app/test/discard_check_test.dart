@@ -78,8 +78,21 @@ void main() {
       await svc.discardJob(id);
       expect(said.single.kind, DiscardKind.saved);
       expect(said.single.amount, 340);
+      for (var i = 0; i < 100 && (await states())['CP1'] != 'SUCCESS'; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
       expect(await states(), {'B1': 'SUCCESS', 'CP1': 'SUCCESS'});
       expect(net.calls, ['settle_client_payment:CP1'], reason: 'the bill itself is not sent again');
+    });
+
+    test('has it, and the others take long to send: the answer does not wait for them', () async {
+      look.tables['sales']!.add({'id': 'B1', 'tenant_id': 'T1', 'totalAmount': 340});
+      final id = await bill('B1');
+      final slow = _SlowSync(db, look: look, transport: net, autoStart: false, onOutcome: said.add);
+      addTearDown(slow.dispose);
+      await slow.discardJob(id).timeout(const Duration(seconds: 2));
+      expect(said.single.kind, DiscardKind.saved);
+      expect(slow.sending, isTrue);
     });
 
     test('has its payment but not the bill: nothing is touched', () async {
@@ -132,6 +145,21 @@ void main() {
     }
 
     Map<String, dynamic> expense(String id) => {'id': id, 'tenant_id': 'T1', 'amount': 500, 'payment_method': 'CASH'};
+
+    for (final (name, table, action, p, rpc) in <(String, String, String, Map<String, dynamic>, String?)>[
+      ('a cancelling', 'rpc:void_sale', 'rpc', {'p_id': 'X9'}, 'void_sale'),
+      ('a change of a bill', 'sales', 'update', {'id': 'X9', 'fields': <String, dynamic>{}}, null),
+      ('a bill without a shop', 'rpc:process_sale', 'rpc', {'p_id': 'X9'}, 'process_sale'),
+    ]) {
+      test('$name of another shop, which it does not name: kept', () async {
+        look.tables['sales']!.add({'id': 'X9', 'tenant_id': 'T2'});
+        expect(await after(table, action, p, rpc: rpc), 'FAILED');
+        expect(said.single.why, contains('does not say which shop'));
+      });
+    }
+    test('a change of a bill of this shop goes', () async {
+      expect(await after('sales', 'update', {'id': 'OLD', 'fields': <String, dynamic>{}}), 'DISCARDED');
+    });
 
     test('an expense the server has: nothing is discarded', () async {
       look.tables['expenses']!.add({'id': 'E1', 'tenant_id': 'T1', 'amount': 500});
@@ -234,7 +262,7 @@ void main() {
         overrides: [
           databaseProvider.overrideWithValue(db),
           syncServiceProvider.overrideWithValue(svc),
-          tenantContextProvider.overrideWith((ref) async => shop == null ? null : await shop()),
+          tenantContextProvider.overrideWith((ref) async => shop == null ? _shop : await shop()),
         ],
         child: MaterialApp(
             builder: (c, w) => MediaQuery(
@@ -250,7 +278,7 @@ void main() {
     }
 
     testWidgets('Sync Diagnostics: discarded, and then listed with its reason', (t) async {
-      await job('process_sale', {...saleParams('B1', total: 340), 'p_tenant_id': null});
+      await job('process_sale', {...saleParams('B1', total: 340), 'p_tenant_id': 'T1'});
       await open(t, const SyncDiagnosticsScreen());
       await t.tap(find.text('Discard'));
       await settle(t);
@@ -296,7 +324,7 @@ void main() {
       testWidgets('$name, slow net: it says it is asking, and nothing behind it can be pressed', (t) async {
         final gate = Completer<void>();
         look.onRow = () => gate.future;
-        await job('process_sale', {...saleParams('B1', total: 340), 'p_tenant_id': null});
+        await job('process_sale', {...saleParams('B1', total: 340), 'p_tenant_id': 'T1'});
         await open(t, screen ? const SyncDiagnosticsScreen() : const OfflineSalesBanner());
         if (!screen) {
           await t.tap(find.byKey(const Key('offline-sales-banner')));
@@ -323,13 +351,10 @@ void main() {
 
     testWidgets('the discarded ones fill in when the shop is known later', (t) async {
       await svc.discardJob(await bill('B1'));
-      const shop = TenantContext(
-          userProfile: UserProfile(id: 'U1', email: '', name: 'A', roles: ['OWNER'], tenantId: 'T1'),
-          tenant: Tenant(id: 'T1', name: 'Shop', slug: 'shop', plan: 'ENTERPRISE', status: 'ACTIVE'));
       final known = Completer<TenantContext?>();
       await open(t, const SyncDiagnosticsScreen(), shop: () => known.future);
       expect(find.text('Bill B1'), findsNothing);
-      known.complete(shop);
+      known.complete(_shop);
       await settle(t);
       expect(find.text('Bill B1'), findsOneWidget);
       await close(t);
@@ -347,7 +372,7 @@ void main() {
         }
       });
       const id = 'SAL-9F3C2B7A11D04E68';
-      await job('process_sale', {...saleParams(id, total: 1234567.89), 'p_tenant_id': null});
+      await job('process_sale', {...saleParams(id, total: 1234567.89), 'p_tenant_id': 'T1'});
       await open(t, const SyncDiagnosticsScreen(), size: const Size(320, 640), scale: 2);
       await t.scrollUntilVisible(find.text('Discard'), 100, scrollable: find.byType(Scrollable).first);
       await settle(t);
@@ -364,6 +389,22 @@ void main() {
       await close(t);
     });
   });
+}
+
+const _shop = TenantContext(
+    userProfile: UserProfile(id: 'U1', email: '', name: 'A', roles: ['OWNER'], tenantId: 'T1'),
+    tenant: Tenant(id: 'T1', name: 'Shop', slug: 'shop', plan: 'ENTERPRISE', status: 'ACTIVE'));
+
+/// Twenty waiting bills on a slow net: the send does not end.
+class _SlowSync extends AskingSyncService {
+  _SlowSync(super.db, {required super.look, super.transport, super.autoStart, super.onOutcome});
+  bool sending = false;
+
+  @override
+  Future<void> sync({bool force = false}) {
+    sending = true;
+    return Completer<void>().future;
+  }
 }
 
 String _json(Map<String, dynamic> m) => jsonEncode(m);
