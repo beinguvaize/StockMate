@@ -117,7 +117,7 @@ export default function LocationsPanel() {
             </>
           )}
         </SCard>
-        {isPro && <Note tone="gy">The main store cannot be renamed or deleted. Deleting a branch keeps its stock balances.</Note>}
+        {isPro && <Note tone="gy">The main store cannot be deleted. Move a branch's stock to another place before you delete it.</Note>}
       </Stack>
 
       <Dialog open={!!confirm} onClose={() => setConfirm(null)} width={460}
@@ -126,7 +126,7 @@ export default function LocationsPanel() {
           <Button variant="secondary" onClick={() => setConfirm(null)}>Cancel</Button>
           <Button variant="destructive" onClick={doDelete} disabled={busy}>{busy ? 'Deleting…' : 'Delete branch'}</Button>
         </>}>
-        <p className="text-[14px] text-ink-2">The branch is removed from stock screens and transfers. Its stock balances are kept, not moved or zeroed.</p>
+        <p className="text-[14px] text-ink-2">The branch is removed from stock screens and transfers. Move its stock to another place first (Inventory, Transfer stock).</p>
         {confirmErr && <WriteFailure error={confirmErr} noun="delete" className="mt-3" />}
       </Dialog>
 
