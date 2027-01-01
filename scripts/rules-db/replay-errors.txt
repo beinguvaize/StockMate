@@ -97,6 +97,7 @@
 20270216_profiles_attendance_and_billing_owner: relation "public.profiles" does not exist
 20270216_profiles_attendance_and_billing_owner: relation "public.profiles" does not exist
 20270218_route_reconcile_once: function "public.reconcile_vehicle_route(text,numeric,jsonb,numeric,uuid)" does not exist
+20270220_pay_loan_emi: 20270220: the expense triggers are not where expected
 20270221_route_reconcile_cancelled_and_item: function "public.reconcile_vehicle_route(text,numeric,jsonb,numeric,uuid)" does not exist
 20270246_orders_create_order: 20270246: orders or price_lists is missing; nothing changed
 20270247_off_login_own_row: 20270247: users.tenant_select is not the policy expected ((,,,))

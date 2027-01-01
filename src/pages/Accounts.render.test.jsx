@@ -10,6 +10,7 @@ const state = {};
 vi.mock('../lib/supabase', () => ({ supabase: { from: () => ({}) }, restInsert: vi.fn(), restUpdate: vi.fn() }));
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1' }) }));
 vi.mock('../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification() {} }) }));
+vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ currentUser: state.user }) }));
 vi.mock('../hooks/useAccounts', async (orig) => ({ ...(await orig()), useAccounts: () => state.hook }));
 
 globalThis.React = React;
@@ -32,7 +33,7 @@ const { offlineError, timeoutError } = await import('../lib/needsInternet');
 const plain = (h) => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 
 describe('Cash and Bank page', () => {
-  beforeEach(() => { state.hook = hook(); });
+  beforeEach(() => { state.hook = hook(); state.user = { roles: ['OWNER'], status: 'ACTIVE' }; });
 
   it('shows the total and one card per account, UPI folded into its bank', () => {
     const out = html();
@@ -44,6 +45,10 @@ describe('Cash and Bank page', () => {
     expect(out).toContain('Set as default');
     expect(out).toContain('Pay EMI ₹8,304.00');
     expect(out).toContain('0/36 paid');
+    // A login the server would refuse (pay_loan_emi: owner or daybook.edit) sees no Pay EMI.
+    state.user = { roles: ['STAFF'], status: 'ACTIVE', permissions: {} };
+    expect(html()).not.toContain('Pay EMI');
+    state.user = { roles: ['OWNER'], status: 'ACTIVE' };
     expect(out).toContain('Transfer');
     expect(out).toContain('Add account');
   });
