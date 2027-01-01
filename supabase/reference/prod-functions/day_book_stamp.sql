@@ -44,6 +44,17 @@ BEGIN
     UNION ALL
     SELECT jsonb_build_array('cash book', id, date, direction, trim_scale(amount), mode, ref_type, ref_id, note, location_id)::text
       FROM public.account_transactions WHERE tenant_id = p_tenant_id AND date BETWEEN v_from::date AND p_date AND ref_type IN ('SALE', 'CLIENT_REFUND')
+    UNION ALL
+    -- what was paid at the counter for a purchase; the same money posted again is no change
+    SELECT jsonb_build_array('purchase money', date, direction, trim_scale(amount), mode, ref_id)::text
+      FROM public.account_transactions WHERE tenant_id = p_tenant_id AND date BETWEEN v_from::date AND p_date AND ref_type = 'PURCHASE'
+    UNION ALL
+    -- the drawer's own account only: a transfer between two banks is not in the day's cash
+    SELECT jsonb_build_array('other cash', id, date, direction, trim_scale(amount), mode, ref_type, account_id)::text
+      FROM public.account_transactions WHERE tenant_id = p_tenant_id AND date BETWEEN v_from::date AND p_date
+       AND ref_type IN ('TRANSFER', 'LOAN_EMI', 'MANUAL', 'STAFF_ADVANCE') AND account_id = public.day_book_drawer(p_tenant_id)
+    UNION ALL
+    SELECT jsonb_build_array('late', trim_scale(COALESCE(public.day_book_late_cash(p_tenant_id, p_date, v_loc, v_open), 0)))::text
   ) y(x));
 END;
 $function$

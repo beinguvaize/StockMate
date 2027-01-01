@@ -14,6 +14,12 @@ DECLARE
   v_new    boolean;
   v_acc    public.accounts;
   v_acc_id text;
+  v_seen   text;
+  v_total  numeric;
+  v_late   numeric;
+  v_before numeric;
+  v_carry  numeric;
+  v_drawer text;
 BEGIN
   IF NOT COALESCE(p_tenant_id = public.current_tenant_id(), false) AND NOT public.is_global_admin() THEN
     RAISE EXCEPTION 'Access denied' USING ERRCODE = '42501';
@@ -74,6 +80,35 @@ BEGIN
     RAISE EXCEPTION 'This day is already closed. Nothing was changed.' USING HINT = 'DAY_CLOSED';
   END IF;
 
+  -- What the cash book says, all in one statement, so one moment: an entry saved after it is
+  -- in none of these, and so is late. A count on a day that is there leaves its opening alone.
+  IF p_action <> 'COUNT' OR v_new THEN
+    v_drawer := public.day_book_drawer(p_tenant_id);
+    SELECT CASE WHEN p_action = 'CLOSE' OR p_seen IS NOT NULL THEN public.day_book_stamp(p_tenant_id, p_date, v_loc, NOT v_new) END,
+           CASE WHEN p_action = 'CLOSE' THEN public.day_book_cash_total(p_tenant_id, NULL, p_date, v_loc, v_drawer) END,
+           public.day_book_cash_total(p_tenant_id, NULL, p_date - 1, v_loc, v_drawer),
+           -- an opening is set against the last closed day, also when it is saved again
+           public.day_book_late_cash(p_tenant_id, p_date, v_loc, p_action <> 'OPENING' AND NOT v_new),
+           -- the cash carried into the day, as the apps offer it: without what is late
+           CASE WHEN p_action = 'OPENING' THEN (
+             SELECT round(COALESCE(d.physical_cash, d.closing_balance) + public.day_book_cash_total(p_tenant_id, d.date::date + 1, p_date - 1, v_loc, v_drawer), 2)
+               FROM public.day_book d
+              WHERE d.tenant_id = p_tenant_id AND d.location_id = v_loc AND d.date < v_date AND d.is_closed AND d.deleted_at IS NULL
+              ORDER BY d.date DESC LIMIT 1) END
+      INTO v_seen, v_total, v_before, v_late, v_carry;
+    -- Any other opening was counted, and has what came late in it.
+    IF p_action <> 'OPENING' OR round(p_opening, 2) = v_carry THEN
+      v_before := v_before - COALESCE(v_late, 0);
+    END IF;
+    IF p_action <> 'CLOSE' THEN
+      v_late := NULL;
+      IF p_seen <> v_seen THEN
+        RAISE EXCEPTION 'The day changed since this page read it, so nothing was saved. Check the figures and save again.'
+          USING HINT = 'DAY_CHANGED';
+      END IF;
+    END IF;
+  END IF;
+
   -- A close is made of what its page read. An old page is told so; it would put its old
   -- opening back, or post a difference that is not there.
   IF p_action = 'CLOSE' THEN
@@ -81,7 +116,7 @@ BEGIN
       RAISE EXCEPTION 'The opening balance changed since this page read it, so the day was not closed. Check the figures and close again.'
         USING HINT = 'OPENING_CHANGED';
     END IF;
-    IF p_seen <> public.day_book_stamp(p_tenant_id, p_date, v_loc, NOT v_new) THEN
+    IF p_seen <> v_seen THEN
       RAISE EXCEPTION 'A bill, a payment, an expense or a cash count was saved while you were closing, so the day was not closed. Check the figures and press Close again.'
         USING HINT = 'DAY_CHANGED';
     END IF;
@@ -111,7 +146,12 @@ BEGIN
          total_expenses  = CASE WHEN p_action = 'CLOSE' THEN COALESCE(round(p_total_expenses, 2), total_expenses) ELSE total_expenses END,
          is_closed       = CASE WHEN p_action = 'CLOSE' THEN true ELSE is_closed END,
          closed_at       = CASE WHEN p_action = 'CLOSE' THEN now() ELSE closed_at END,
-         closed_by       = CASE WHEN p_action = 'CLOSE' THEN auth.uid() ELSE closed_by END
+         closed_by       = CASE WHEN p_action = 'CLOSE' THEN auth.uid() ELSE closed_by END,
+         cash_book_total      = v_total,   -- this and late_cash are empty on a day that is not closed
+         late_cash            = v_late,
+         cash_book_before     = COALESCE(v_before, cash_book_before),
+         cash_book_opening    = CASE WHEN v_before IS NULL THEN cash_book_opening ELSE COALESCE(round(p_opening, 2), opening_balance) END,
+         cash_book_account_id = CASE WHEN v_before IS NULL THEN cash_book_account_id ELSE v_drawer END
    WHERE id = v_day.id RETURNING * INTO v_day;
 
   IF p_action <> 'CLOSE' OR COALESCE(v_diff, 0) = 0 THEN

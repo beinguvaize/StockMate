@@ -20,7 +20,9 @@ CAPTURED = os.path.join(ROOT, "scripts", "rules-db", "as_captured")
 # reconcile_vehicle_route before 20270218 is not in the repo as production had it.)
 LATER = {"gl_input_gst_account", "gl_post_sales_return_row", "ledger_account_provision",
          "purchase_line_input_gst", "purchase_paid_at_counter", "sale_void_for_books",
-         "reconcile_vehicle_route"}
+         "reconcile_vehicle_route",
+         "day_book_drawer", "day_book_cash_total", "day_book_late_cash",
+         "post_expense_to_ledger", "gl_post_expenses", "seed_tenant_chart_of_accounts", "process_payroll_run"}
 
 # Everything here differs from production. Keep the list honest.
 STUBS = [
