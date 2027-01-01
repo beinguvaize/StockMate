@@ -13,6 +13,15 @@ const dayBookListSize = 60;
 /// The store id that means "all stores" on a day_book row.
 const allStoresLocationId = '00000000-0000-0000-0000-000000000000';
 
+/// The cash-book rows the Day Book reads.
+const _cashBookKinds = ['SALE', 'PURCHASE', ...otherCashKinds];
+
+/// Entries of the days a carried opening goes over that only this phone has.
+class _CarriedWaits implements Exception {
+  const _CarriedWaits(this.what);
+  final String what;
+}
+
 class DaybookRepository {
   final SupabaseClient _client;
   // Optional so existing construction keeps working; when supplied, reads fall
@@ -62,9 +71,21 @@ class DaybookRepository {
   /// Money entries of this phone not delivered yet, in words; null for none.
   Future<String?> stillOwed(String tenantId) async => _db == null ? null : moneyOwed(_db, tenantId);
 
-  /// The line on entries of [date] the server refused; null for none.
-  Future<String?> refusedEntries(String tenantId, String date) async =>
-      _db == null ? null : refusedLine(_db, tenantId, date);
+  /// The lines on entries the server refused, of [date] and of the days before
+  /// it that nobody closed; null for none. [opening] is the day's own.
+  Future<String?> refusedEntries(String tenantId, String date, {required double opening}) async {
+    if (_db == null) return null;
+    final lines = [?await refusedLine(_db, tenantId, date)];
+    if (await refusedBefore(_db, tenantId, date)) {
+      final from = (await _lastClosed(tenantId, date))?.date;
+      final earlier = await refusedEarlierLine(_db, tenantId,
+          (d) => d.isNotEmpty && d.compareTo(date) < 0 && (from == null || d.compareTo(from) > 0),
+          opening: opening,
+          carried: () async => (await _carriedInto(tenantId, date))?.opening);
+      if (earlier != null) lines.add(earlier);
+    }
+    return lines.isEmpty ? null : lines.join('\n\n');
+  }
 
   /// The server's row for [date]; null when the day has none. Throws when it
   /// cannot be read.
@@ -123,22 +144,33 @@ class DaybookRepository {
     ];
   }
 
+  /// The shop's accounts: which one is the drawer, and what the others are called.
+  Future<List<Map<String, dynamic>>> _accounts(String tenantId) => _client
+      .from('accounts').select('id, name, type, is_default, created_at')
+      .eq('tenant_id', tenantId).isFilter('deleted_at', null);
+
   /// An older server has no client_refunds table: no refunds exist.
   static bool _noRefundsTable(Object e) =>
       e is PostgrestException && (e.code == '42P01' || e.code == 'PGRST205');
 
-  /// The cash [date] starts with when nobody opened it. Not the row before it:
-  /// a day nobody closed keeps a closing of 0, and one nobody opened has no row
-  /// at all, while both moved cash. Throws when a day since cannot be read.
-  Future<CarriedOpening?> _carriedInto(String tenantId, String date) async {
+  /// The last all-stores day before [date] that was closed.
+  Future<DayBookRecord?> _lastClosed(String tenantId, String date) async {
     final closed = await _client.from('day_book').select()
         .eq('tenant_id', tenantId).lt('date', date)
         .eq('location_id', allStoresLocationId)
         .eq('is_closed', true)
         .isFilter('deleted_at', null)
         .order('date', ascending: false).limit(1);
-    if (closed.isEmpty) return null;
-    final last = DayBookRecord.fromMap(closed.first);
+    return closed.isEmpty ? null : DayBookRecord.fromMap(closed.first);
+  }
+
+  /// The cash [date] starts with when nobody opened it. Not the row before it:
+  /// a day nobody closed keeps a closing of 0, and one nobody opened has no row
+  /// at all, while both moved cash. Throws when a day since cannot be read, and
+  /// [_CarriedWaits] when an entry of one is on this phone only, also after [send].
+  Future<CarriedOpening?> _carriedInto(String tenantId, String date, {Future<void> Function()? send}) async {
+    final last = await _lastClosed(tenantId, date);
+    if (last == null) return null;
     final from = last.date;
     final start = addUp([last.physicalCash ?? last.closingBalance]);
     CarriedOpening carried(double opening) => CarriedOpening(
@@ -148,6 +180,11 @@ class DaybookRepository {
     if (next.toIso8601String().substring(0, 10).compareTo(date) >= 0) return carried(start);
 
     bool between(String d) => d.compareTo(from) > 0 && d.compareTo(date) < 0;
+    if (_db != null && await moneyOwed(_db, tenantId, carriedOver: between) != null) {
+      await send?.call();
+      final waits = await moneyOwed(_db, tenantId, carriedOver: between);
+      if (waits != null) throw _CarriedWaits(waits);
+    }
     // The queue first: what is delivered meanwhile is then in both, and counted
     // once, not in neither.
     final queue = _db == null ? null : await _queued(tenantId, between);
@@ -163,14 +200,15 @@ class DaybookRepository {
           }))
             if (between('${r['date']}'.split('T').first)) r
         ];
-    final (expenses, collections, supplierPayments, refunds, cashBook) = await (
+    final (expenses, collections, supplierPayments, refunds, cashBook, accounts) = await (
       read('expenses', 'amount, payment_method'),
       read('client_payments', 'amount, payment_method'),
       read('supplier_payments', 'amount, payment_method'),
       read('client_refunds', 'amount, method').catchError(
           (Object _) => <Map<String, dynamic>>[], test: _noRefundsTable),
-      read('account_transactions', 'amount, mode, direction, ref_type, ref_id, note',
-          (q) => q.inFilter('ref_type', const ['SALE', 'PURCHASE'])),
+      read('account_transactions', 'amount, mode, direction, ref_type, ref_id, note, account_id, counter_account_id',
+          (q) => q.inFilter('ref_type', _cashBookKinds)),
+      _accounts(tenantId),
     ).wait;
     // The bills themselves are not read: their money is in the cash book. Only
     // this phone's queued ones, unless the cash book has them already.
@@ -186,6 +224,7 @@ class DaybookRepository {
       supplierPayments: supplierPayments,
       saleLedger: [for (final r in cashBook) if (r['ref_type'] == 'SALE') r],
       purchaseLedger: [for (final r in cashBook) if (r['ref_type'] == 'PURCHASE') r],
+      otherCash: otherCashRows(cashBook, accounts),
       refunds: refunds,
     ).closingBal);
   }
@@ -193,6 +232,7 @@ class DaybookRepository {
   Future<DayBookLedger> buildLedger({
     required String tenantId, required String date,
     required List<DayBookRecord> dayBookList,
+    Future<void> Function()? send,
   }) async {
     final stamp = await readStamp(tenantId, date);
     // The day's own row, always asked for after the stamp: the list can be
@@ -213,9 +253,11 @@ class DaybookRepository {
     final isLocked = rec?.isClosed ?? false;
 
     // Only for a day known to have no row, as on the web.
+    String? carriedWaits;
     final carrying = hasOpening || dayUnknown
         ? Future<CarriedOpening?>.value()
-        : _carriedInto(tenantId, date).catchError((Object e) {
+        : _carriedInto(tenantId, date, send: send).catchError((Object e) {
+            if (e is _CarriedWaits) carriedWaits = e.what;
             debugPrint('[daybook] the cash carried into $date could not be worked out: $e');
             return null;
           });
@@ -230,6 +272,8 @@ class DaybookRepository {
     List<Map<String, dynamic>>? saleLedger;
     // What was paid for purchases at the counter, from the cash book too.
     List<Map<String, dynamic>>? purchaseLedger;
+    // What else moved the drawer, from the cash book as well.
+    List<Map<String, dynamic>>? otherCash;
     // Money paid back that day (client_refunds). Read from the server only:
     // never synced to the phone. Null when it could not be read, and the
     // screen then says the day's cash out may be missing refunds.
@@ -254,14 +298,18 @@ class DaybookRepository {
       purchases = (results[3] as List).cast<Map<String, dynamic>>();
       supplierPayments = (results[4] as List).cast<Map<String, dynamic>>();
       try {
-        final cashBook = await _all(() => _client
-            .from('account_transactions')
-            .select('id, amount, mode, direction, ref_type, ref_id, date, note, created_at')
-            .eq('tenant_id', tenantId)
-            .inFilter('ref_type', const ['SALE', 'PURCHASE'])
-            .eq('date', date));
+        final (cashBook, accounts) = await (
+          _all(() => _client
+              .from('account_transactions')
+              .select('id, amount, mode, direction, ref_type, ref_id, date, note, created_at, account_id, counter_account_id')
+              .eq('tenant_id', tenantId)
+              .inFilter('ref_type', _cashBookKinds)
+              .eq('date', date)),
+          _accounts(tenantId),
+        ).wait;
         saleLedger = [for (final r in cashBook) if (r['ref_type'] == 'SALE') r];
         purchaseLedger = [for (final r in cashBook) if (r['ref_type'] == 'PURCHASE') r];
+        otherCash = otherCashRows(cashBook, accounts);
       } catch (e) {
         debugPrint('[daybook] cash book unreadable, using the bills: $e');
       }
@@ -320,6 +368,7 @@ class DaybookRepository {
         ? const <String>{}
         : await _readVoidedBillIds(tenantId, billIdsToCheck(saleLedger, sales));
 
+    final carried = await carrying;
     return computeDayBookLedger(
       voidedBillIds: voidedBillIds,
       date: date,
@@ -327,7 +376,8 @@ class DaybookRepository {
       isLocked: isLocked,
       rec: rec,
       hasOpening: hasOpening,
-      carried: await carrying,
+      carried: carried,
+      carriedWaits: carriedWaits,
       sales: sales,
       expenses: expenses,
       collections: collections,
@@ -335,6 +385,7 @@ class DaybookRepository {
       supplierPayments: supplierPayments,
       saleLedger: saleLedger,
       purchaseLedger: purchaseLedger,
+      otherCash: otherCash ?? const [],
       refunds: refunds,
       servedFromCache: servedFromCache,
       unsynced: unsynced,
@@ -386,6 +437,7 @@ DayBookLedger computeDayBookLedger({
   required DayBookRecord? rec,
   required bool hasOpening,
   CarriedOpening? carried,
+  String? carriedWaits,
   required List<Map<String, dynamic>> sales,
   required List<Map<String, dynamic>> expenses,
   required List<Map<String, dynamic>> collections,
@@ -393,6 +445,7 @@ DayBookLedger computeDayBookLedger({
   List<Map<String, dynamic>> supplierPayments = const [],
   required List<Map<String, dynamic>>? saleLedger,
   required List<Map<String, dynamic>>? purchaseLedger,
+  List<Map<String, dynamic>> otherCash = const [],
   required List<Map<String, dynamic>>? refunds,
   bool servedFromCache = false,
   int unsynced = 0,
@@ -504,9 +557,11 @@ DayBookLedger computeDayBookLedger({
     }
   }
 
-  final cashIn = addUp([cashSales, cashCollect]);
+  final otherCashIn = addUp([for (final r in otherCash) if (isCashIn(r)) _amount(r['amount'])]);
+  final otherCashOut = addUp([for (final r in otherCash) if (!isCashIn(r)) _amount(r['amount'])]);
+  final cashIn = addUp([cashSales, cashCollect, otherCashIn]);
   final bankIn = addUp([bankSales, bankCollect]);
-  final cashOut = addUp([cashExpenses, cashPurchPaid, cashSupPay, cashRefunds, cashReversed]);
+  final cashOut = addUp([cashExpenses, cashPurchPaid, cashSupPay, cashRefunds, cashReversed, otherCashOut]);
   final totalPurchPaid = addUp([cashPurchPaid, bankPurchPaid, cashSupPay, bankSupPay]);
   final closingBal = addUp([openingBal, cashIn, -cashOut]);
 
@@ -653,7 +708,7 @@ DayBookLedger computeDayBookLedger({
       type: EntryType.expense,
       category: (e['category'] as String?) ?? 'Expense',
       title: (e['category'] as String?) ?? 'Expense',
-      note: e['note'] as String?,
+      note: isLoanInterest(e) ? '${e['note']} · inside the loan payment' : e['note'] as String?,
       method: methodKindFromString(e['payment_method'] as String?),
       methodLabel: ((e['payment_method'] as String?) ?? 'CASH').toUpperCase(),
       amount: (e['amount'] as num?)?.toDouble() ?? 0,
@@ -752,6 +807,26 @@ DayBookLedger computeDayBookLedger({
     ), method == 'CASH' ? -((r['amount'] as num?)?.toDouble() ?? 0) : 0);
   }
 
+  final others = Set<DayBookEntry>.identity();
+  for (final r in otherCash) {
+    final into = isCashIn(r);
+    final name = otherCashName(r);
+    final amt = _amount(r['amount']);
+    final e = DayBookEntry(
+      id: '${r['id'] ?? ''}',
+      type: into ? EntryType.income : EntryType.expense,
+      category: 'Other cash',
+      title: name.title,
+      note: name.note,
+      method: MethodKind.cash,
+      methodLabel: 'CASH',
+      amount: amt,
+      createdAt: DateTime.tryParse('${r['created_at'] ?? ''}') ?? DateTime.now(),
+    );
+    others.add(e);
+    add(e, into ? amt : -amt);
+  }
+
   entries.sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
   // Running balance: each line's drawer effect, the same figures the totals
@@ -780,6 +855,9 @@ DayBookLedger computeDayBookLedger({
     totalPurchPaid: totalPurchPaid, cashOut: cashOut,
     cashRefunds: cashRefunds, bankRefunds: bankRefunds,
     cashReversed: cashReversed, bankReversed: bankReversed,
+    otherCashIn: otherCashIn, otherCashOut: otherCashOut,
+    otherIn: [for (final e in entries) if (others.contains(e) && e.type == EntryType.income) e],
+    otherOut: [for (final e in entries) if (others.contains(e) && e.type == EntryType.expense) e],
     refundsRead: refunds != null,
     closingBal: closingBal,
     isLocked: isLocked, closedAt: rec?.closedAt,
@@ -787,6 +865,7 @@ DayBookLedger computeDayBookLedger({
     savedPhysicalCash: rec?.physicalCash,
     savedVariance: rec?.variance,
     carried: carried,
+    carriedWaits: carriedWaits,
     entries: entries,
   );
 }

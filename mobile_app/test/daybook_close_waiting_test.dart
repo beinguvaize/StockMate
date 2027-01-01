@@ -662,7 +662,8 @@ void main() {
       expect(server.saved, hasLength(1));
     });
 
-    check('of another day or another shop: not named', (t) async {
+    check('of a closed day or another shop: not named', (t) async {
+      server.tables['day_book']!.add({'id': 'D0', 'tenant_id': 'T1', 'date': '2020-01-01', 'closing_balance': 700, 'is_closed': true});
       await refused('settle_client_payment', collection('CP-1', 250, date: '2020-01-01'));
       await refused('settle_client_payment', collection('CP-2', 250, shop: 'T2'));
       await open(t, []);
@@ -670,6 +671,71 @@ void main() {
       expect(lock, findsOneWidget);
       expect(find.textContaining('refused'), findsNothing);
     });
+  });
+
+  // The way out depends on whether the opening saved for the day has the cash.
+  for (final (what, opening, words) in [
+    ('the opening is the cash carried, so without it', 700,
+        " Its cash is not in this day's opening. Discard it and enter it again today; do not retry it. "
+            'If you close now, do not count the ₹500 taken in cash; the next day, discard it and enter it again.'),
+    ('the opening is that and its cash', 1200,
+        " This day's opening has its cash already: count the drawer as it is, and retry it."),
+    ('any other opening', 900,
+        " If this day's opening was counted with its cash, count the drawer as it is and retry it. "
+            'If it was not, discard it and enter it again today, before you close.'),
+  ]) {
+    check('refused on a day before that nobody closed, $what', (t) async {
+      server.tables['day_book'] = [
+        {'id': 'DB', 'tenant_id': 'T1', 'date': _day, 'opening_balance': opening},
+        {'id': 'D0', 'tenant_id': 'T1', 'date': '2020-01-01', 'closing_balance': 700, 'is_closed': true},
+      ];
+      Future<void> refused(Map<String, dynamic> p) => db.into(db.syncMutations).insert(SyncMutationsCompanion.insert(
+          targetTable: 'rpc:process_sale', action: 'rpc', rpcName: const Value('process_sale'),
+          payload: jsonEncode(p), status: const Value(JobStatus.failed)));
+      await refused(bill('SAL-1', 500, null)..['p_date'] = '2020-01-03');
+      await open(t, []);
+      await slide(t);
+      expect(find.text('The server refused 1 bill of ₹500 (3 Jan), of a day nobody closed.$words'), findsOneWidget);
+      await press(t, lock);
+      expect(server.saved.single, containsPair('closing_balance', opening));
+    });
+  }
+
+  check('a purchase of a day before cannot be sent: no opening is offered, and it says why', (t) async {
+    server.tables['day_book'] = [
+      {'id': 'D0', 'tenant_id': 'T1', 'date': '2020-01-01', 'location_id': allStoresLocationId, 'closing_balance': 700, 'is_closed': true},
+    ];
+    await db.into(db.syncMutations).insert(SyncMutationsCompanion.insert(
+        targetTable: 'rpc:process_purchase', action: 'rpc', rpcName: const Value('process_purchase'),
+        payload: jsonEncode({'p_id': 'P1', 'p_tenant_id': 'T1', 'p_total_amount': 100, 'p_payment_type': 'CASH', 'p_date': '2020-01-03'})));
+    server.online = false;
+    await open(t, []);
+    expect(find.textContaining('not on the server yet: 1 purchase.'), findsOneWidget);
+    expect(find.text('Use the last closing'), findsNothing);
+    server.online = true;
+    await press(t, find.text('Try again'));
+    expect(find.text('Use the last closing'), findsOneWidget);
+  });
+
+  check('a small phone with the largest text: the date stays inside its bar', (t) async {
+    await open(t, []);
+    t.view.physicalSize = const Size(360 * 3, 640 * 3);
+    t.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    await t.pump();
+    t.takeException(); // the figure rows are too narrow for the test font
+    final date = find.text(dayBookDateLabel(_day));
+    final bar = t.getRect(find.ancestor(of: date, matching: find.byType(Container)).first);
+    final box = t.getRect(find.ancestor(of: date, matching: find.byType(FittedBox)).first);
+    expect(bar.width, lessThan(360));
+    expect([box.left > bar.left, box.right < bar.right], [true, true]);
+  });
+
+  check('the interest inside a loan payment is not called cash', (t) async {
+    server.add('expenses', {'id': 'EXP-EMI-1', 'amount': 20, 'category': 'Interest', 'note': 'Loan interest · Shop loan', 'payment_method': 'LOAN_EMI'});
+    await open(t, []);
+    await t.scrollUntilVisible(find.textContaining(' · Loan payment · '), 200, scrollable: find.byType(Scrollable).first);
+    expect(find.textContaining(' · Loan payment · '), findsOneWidget);
   });
 
   check('no bill refused: no such line', (t) async {
@@ -688,6 +754,28 @@ void main() {
     await press(t, lock);
     expect(server.saved.single, containsPair('id', 'DB'));
     expect(server.saved.single, containsPair('closing_balance', 1000));
+  });
+
+  check('other cash is in the closing saved, and named when its line is opened', (t) async {
+    server.tables['accounts'] = [
+      {'id': 'BANK1', 'name': 'Main bank', 'type': 'BANK', 'is_default': true},
+      {'id': 'CASH1', 'name': 'Shop cash', 'type': 'CASH', 'is_default': false},
+    ];
+    server.add('account_transactions', {
+      'id': 'T1', 'account_id': 'CASH1', 'counter_account_id': 'BANK1', 'amount': 400, 'mode': null,
+      'direction': 'OUT', 'ref_type': 'TRANSFER', 'note': 'Transfer out',
+    });
+    await open(t, []);
+    final line = find.text('Other cash out (1)'), name = find.text('Transfer to Main bank');
+    expect(find.textContaining('Other cash in'), findsNothing);
+    final inTheLog = name.evaluate().length;
+    await press(t, line);
+    expect(name, findsNWidgets(inTheLog + 1));
+    await press(t, line);
+    expect(name, findsNWidgets(inTheLog));
+    await slide(t);
+    await press(t, lock);
+    expect(server.saved.single, containsPair('closing_balance', 600));
   });
 
   for (final cached in [false, true]) {
