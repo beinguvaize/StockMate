@@ -3,6 +3,7 @@ import { Minus, Plus } from 'lucide-react';
 import { Button } from '../../../components/ui/button';
 import WriteFailure from '../../../components/invoices/WriteFailure';
 import { formatCurrency, todayISOInAppTZ } from '../../../lib/utils';
+import { dateBounds, dateProblem } from '../../../lib/billDate';
 import { returnClientOf } from '../../../lib/returnClient';
 import { returnRefund, returnableLines } from '../../../lib/returnRefund';
 import {
@@ -122,6 +123,8 @@ const SalesReturnForm = ({
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    const badDate = dateProblem(date, { what: 'return' });
+    if (badDate) { alert(badDate); return; }
     const selected = returnItems.filter(it => {
       const q = parseFloat(it.returnQty);
       return !isNaN(q) && q > 0;
@@ -264,6 +267,7 @@ const SalesReturnForm = ({
             type="date"
             className={fieldCls}
             value={date}
+            {...dateBounds()}
             onChange={e => setDate(e.target.value)}
           />
         </div>

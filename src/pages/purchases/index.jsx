@@ -12,6 +12,7 @@ import { Tabs } from '../../components/ui/Tabs';
 import { Button } from '../../components/ui/button';
 import { PageSkeleton } from '../../components/ui/States';
 import { formatCurrency, generateRef, todayISOInAppTZ } from '../../lib/utils';
+import { dateProblem } from '../../lib/billDate';
 import { groupPurchasesIntoBills, dueOf as billDueOf, isCreditType } from '../../lib/bills';
 import { billNoAll, billNoShort } from '../../lib/billNumbers';
 import { buildVoucherModel, voucherNo } from './lib/voucher';
@@ -298,6 +299,8 @@ const PurchasesPage = () => {
     if (!payTarget || payHeld || payRefused) return;
     const amt = Number(payAmount);
     if (!(amt > 0)) { addNotification('Enter a valid amount', 'error'); return; }
+    const badDate = dateProblem(payDate, { what: 'payment' });
+    if (badDate) { addNotification(badDate, 'error'); return; }
     const due = dueOf(payTarget) - (payTarget.waiting || 0);
     if (amt > due + 0.005) { addNotification(`That is more than the ${formatCurrency(due)} due`, 'error'); return; }
     // Confirm before paying a supplier — blocks the thread so a double-tap can't
