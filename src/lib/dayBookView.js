@@ -422,19 +422,32 @@ export function varianceOf(physical, closingBal) {
 }
 
 /**
- * A CLOSED day's verdict: the SAVED count against the book as it reads NOW,
- * the same way the phone does (counted - current closing). Saved rows are never
- * rewritten. A day with no saved count keeps its saved variance as it is.
- * `closingWas` is the saved closing when it differs from today's book, else null.
+ * A closed day's difference, from its day_book row. The phone's rule too
+ * (shared/fixtures/day_book_closed.json). Saved rows are never rewritten.
+ *   bookNow  the day's closing as the book reads now; null when it is not known.
+ * The difference is the one saved with the close, which the server posted: money that
+ * reached the day's book since is the next day's late cash, and is told there.
+ * A day closed before 20270316, or by an older app, has no total of the cash book
+ * (cash_book_total): no later day tells what came after it, and sums of that time could
+ * be wrong (PR 428). Its count is compared with the book as it reads now.
+ * { variance, saved, closing, closingWas }: `saved` when that is the saved difference,
+ * `closing` the one it belongs to, `closingWas` the saved closing when the book reads
+ * otherwise now.
  */
-export function closedDayVerdict({ savedCounted, savedVariance, savedClosing, bookNow }) {
-  const counted = savedCounted != null ? Number(savedCounted) : null;
-  const variance = counted != null
-    ? Math.round((counted - bookNow) * 100) / 100
-    : (savedVariance != null ? Number(savedVariance) : null);
-  const was = savedClosing != null ? Number(savedClosing) : null;
-  const closingWas = counted != null && was != null && Math.abs(was - bookNow) >= 0.01 ? was : null;
-  return { variance, closingWas };
+export function closedDayVerdict(rec, bookNow = null) {
+  const num = (v) => (v == null ? null : addUp(v));
+  const counted = num(rec.physical_cash);
+  const was = num(rec.closing_balance);
+  const kept = num(rec.variance);
+  if (counted == null) return { variance: kept, saved: kept != null, closing: was, closingWas: null };
+  const closing = bookNow != null && rec.cash_book_total == null ? addUp(bookNow) : was;
+  const variance = closing === was && kept != null ? kept : closing == null ? null : addUp(counted, -closing);
+  return {
+    variance,
+    saved: kept != null && variance === kept,
+    closing,
+    closingWas: bookNow != null && was != null && was !== addUp(bookNow) ? was : null,
+  };
 }
 
 /** How a count compares with the book: tone + words, as the page has always said them. */
@@ -526,20 +539,14 @@ export function closedAtLabel(v) {
 
 /**
  * One row's variance and closing for History and its summary. Only the
- * selected closed, counted row of THIS drawer (same date AND same location)
- * is judged against today's book; every other row keeps its saved figures.
+ * selected closed row of THIS drawer (same date AND same location) has a book
+ * as it reads now; every other row keeps its saved figures.
  */
 export function rowVerdict(rec, bookNow = null) {
-  const saved = rec.variance != null ? Number(rec.variance) : null;
-  const closing = rec.closing_balance;
-  if (bookNow && rec.is_closed && rec.date === bookNow.date && rec.physical_cash != null
-      && (rec.location_id || ALL_STORES) === (bookNow.location || ALL_STORES)) {
-    return {
-      variance: closedDayVerdict({ savedCounted: rec.physical_cash, savedVariance: rec.variance, savedClosing: closing, bookNow: bookNow.closing }).variance,
-      closing: bookNow.closing,
-    };
-  }
-  return { variance: saved, closing: closing == null ? null : addUp(closing) };
+  if (!rec.is_closed) return { variance: rec.variance != null ? Number(rec.variance) : null, closing: rec.closing_balance == null ? null : addUp(rec.closing_balance) };
+  const own = bookNow && rec.date === bookNow.date
+    && (rec.location_id || ALL_STORES) === (bookNow.location || ALL_STORES);
+  return closedDayVerdict(rec, own ? bookNow.closing : null);
 }
 
 /** History strip: the same counts and sums the page showed. */
@@ -572,7 +579,7 @@ export function historyRows(dayBook = [], { today, selectedDate, bookNow = null 
       const exp = n(rec.total_expenses);
       const v = rowVerdict(rec, bookNow);
       const variance = v.variance;
-      const closing = rec.closing_balance == null ? null : v.closing;
+      const closing = v.closing;
       return {
         key: rec.id || rec.date,
         date: rec.date,

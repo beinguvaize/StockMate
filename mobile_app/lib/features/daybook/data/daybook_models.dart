@@ -26,13 +26,37 @@ class DayBookRecord {
   final bool isClosed;
   final DateTime? closedAt;
 
+  /// Closed before 20270316 or by an older app: no total of the cash book was kept.
+  /// False when the row does not say (this phone's copy has no such column).
+  final bool closedWithoutTotal;
+
   DayBookRecord({
     required this.id, required this.tenantId, required this.date,
     required this.openingBalance, required this.closingBalance,
     required this.totalSales, required this.totalExpenses,
     this.physicalCash, this.variance, this.lateCash,
-    required this.isClosed, this.closedAt,
+    required this.isClosed, this.closedAt, this.closedWithoutTotal = false,
   });
+
+  /// A closed day's difference, by the web's rule (closedDayVerdict,
+  /// shared/fixtures/day_book_closed.json). [bookNow]: the day's closing as the book
+  /// reads now, null when it is not known.
+  /// The difference is the one saved with the close, which the server posted: money that
+  /// reached the day's book since is the next day's late cash, and is told there. On a day
+  /// [closedWithoutTotal] no later day tells it, and sums of that time could be wrong
+  /// (PR 428): its count is compared with the book as it reads now.
+  ({double? difference, bool saved, double closing, double? closingWas}) closedVerdict(double? bookNow) {
+    final counted = physicalCash, kept = variance == null ? null : addUp([variance!]);
+    if (counted == null) return (difference: kept, saved: kept != null, closing: closingBalance, closingWas: null);
+    final closing = bookNow != null && closedWithoutTotal ? bookNow : closingBalance;
+    final difference = closing == closingBalance && kept != null ? kept : addUp([counted, -closing]);
+    return (
+      difference: difference,
+      saved: difference == kept,
+      closing: closing,
+      closingWas: bookNow != null && closingBalance != bookNow ? closingBalance : null,
+    );
+  }
 
   factory DayBookRecord.fromMap(Map<String, dynamic> m) => DayBookRecord(
     id: m['id'] as String,
@@ -48,6 +72,7 @@ class DayBookRecord {
     lateCash: (m['late_cash'] as num?)?.toDouble(),
     isClosed: (m['is_closed'] as bool?) ?? false,
     closedAt: m['closed_at'] != null ? DateTime.tryParse(m['closed_at'] as String) : null,
+    closedWithoutTotal: m.containsKey('cash_book_total') && m['cash_book_total'] == null,
   );
 }
 
@@ -144,8 +169,8 @@ class DayBookLedger {
   final double? savedPhysicalCash;
   final double? savedVariance;
 
-  /// The closing a closed day was saved with; [closingBal] is the book as it reads now.
-  final double? savedClosing;
+  /// A closed day's row; [closingBal] is the book as it reads now.
+  final DayBookRecord? closedRow;
 
   /// What a day nobody opened starts with; null when no day before it was
   /// closed, or it could not be worked out.
@@ -200,7 +225,7 @@ class DayBookLedger {
     required this.hasOpening,
     this.savedPhysicalCash,
     this.savedVariance,
-    this.savedClosing,
+    this.closedRow,
     this.carried,
     this.carriedWaits,
     this.carriedHeld = false,
@@ -211,16 +236,8 @@ class DayBookLedger {
     this.dayUnknown = false,
   });
 
-  /// Counted against the book on the day it was closed, as the server posted it: what
-  /// reached the day's book since is late cash of the next day. Null without a count.
-  double? get closedVariance => !isLocked || savedPhysicalCash == null
-      ? null
-      : savedVariance ?? (savedClosing == null ? null : addUp([savedPhysicalCash!, -savedClosing!]));
-
-  /// The closing then, when the book reads otherwise now; null for nothing to say.
-  double? get closingWas => closedVariance == null || savedClosing == null || addUp([savedClosing!, -closingBal]) == 0
-      ? null
-      : savedClosing;
+  /// The book as it reads now, for a closed day's row; null when it was not read in full.
+  double? get bookNow => fromCache || lateUnread ? null : closingBal;
 
   int get txCount => entries.length;
   bool get isDeficit => closingBal < 0;

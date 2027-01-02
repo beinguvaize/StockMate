@@ -53,6 +53,23 @@ void main() {
     }
   });
 
+  group('a closed day: the difference it shows (shared with the web)', () {
+    final closed = jsonDecode(File('../shared/fixtures/day_book_closed.json').readAsStringSync()) as Map<String, dynamic>;
+    for (final c in (closed['cases'] as List).cast<Map<String, dynamic>>()) {
+      test(c['name'] as String, () {
+        final v = DayBookRecord.fromMap({'id': 'D', 'date': '2026-12-10', 'is_closed': true, ...c['row'] as Map<String, dynamic>})
+            .closedVerdict((c['book'] as num?)?.toDouble());
+        expect([v.difference, v.saved, v.closing, v.closingWas], [c['difference'], c['saved'], c['closing'], c['closingWas']]);
+      });
+    }
+
+    test("this phone's copy of a row has no total to tell by: what was saved", () {
+      final v = DayBookRecord.fromMap({'id': 'D', 'date': '2026-12-10', 'is_closed': true,
+        'closing_balance': 1000, 'physical_cash': 1200, 'variance': 200}).closedVerdict(1200);
+      expect([v.difference, v.saved], [200, true]);
+    });
+  });
+
   group('the words:', () {
     for (final kase in cases('words')) {
       test(kase['name'], () {

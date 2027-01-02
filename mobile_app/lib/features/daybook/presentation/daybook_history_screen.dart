@@ -7,6 +7,7 @@ import 'package:mobile_app/features/daybook/data/daybook_models.dart';
 import 'package:mobile_app/features/daybook/presentation/daybook_screen.dart'
     show dayBookDateLabel;
 import 'package:mobile_app/features/daybook/providers/daybook_providers.dart';
+import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 
 const _greenDeep = Color(0xFF17663A);
 const _grey = Color(0xFF7A8088);
@@ -43,9 +44,8 @@ class DayBookHistoryScreen extends ConsumerWidget {
         ),
       );
 
-  Widget _status(DayBookRecord r) {
+  Widget _status(DayBookRecord r, double? v) {
     if (!r.isClosed) return BlStatusPill.yellow('Open');
-    final v = r.variance;
     if (v == null) return BlStatusPill.grey('Closed');
     if (v.abs() < 0.01) return BlStatusPill.green('Balanced');
     return v > 0
@@ -57,6 +57,10 @@ class DayBookHistoryScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final listAsync = ref.watch(dayBookListProvider);
     final thisYear = DateTime.now().year;
+    // The day in the Day Book is read: its row says here what the day says.
+    final open = ref.watch(dayLedgerProvider(ref.watch(selectedDayBookDateProvider) ?? todayIst())).valueOrNull;
+    ({double? difference, bool saved, double closing, double? closingWas}) shown(DayBookRecord r) =>
+        r.closedVerdict(r.isClosed && r.date == open?.date ? open?.bookNow : null);
 
     return Scaffold(
       backgroundColor: Bl.white,
@@ -137,7 +141,7 @@ class DayBookHistoryScreen extends ConsumerWidget {
                         Semantics(
                           button: true,
                           label:
-                              '${dayBookDateLabel(r.date)}, ${r.isClosed ? 'closing ${dayBookMoney(r.closingBalance)}' : 'not closed yet'}. Open',
+                              '${dayBookDateLabel(r.date)}, ${r.isClosed ? 'closing ${dayBookMoney(shown(r).closing)}' : 'not closed yet'}. Open',
                           excludeSemantics: true,
                           child: BlTap(
                             onTap: () {
@@ -173,7 +177,7 @@ class DayBookHistoryScreen extends ConsumerWidget {
                                                       w: FontWeight.w600)),
                                             ),
                                             const SizedBox(width: 6),
-                                            _status(r),
+                                            _status(r, shown(r).difference),
                                           ],
                                         ),
                                         const SizedBox(height: 2),
@@ -198,7 +202,7 @@ class DayBookHistoryScreen extends ConsumerWidget {
                                     children: [
                                       Text(
                                           dayBookMoney(r.isClosed
-                                              ? r.closingBalance
+                                              ? shown(r).closing
                                               : r.openingBalance),
                                           style: Bl.tight(14.5,
                                               w: FontWeight.w600)),

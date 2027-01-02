@@ -783,7 +783,7 @@ void main() {
 
   group('a closed day: the difference that was saved', () {
     void closed(Map<String, dynamic> row) => server.day.addAll({
-          'opening_balance': 11079.5, 'closing_balance': 11079.5, 'physical_cash': 12000, 'variance': 920.5, 'is_closed': true, ...row,
+          'opening_balance': 11079.5, 'closing_balance': 11079.5, 'physical_cash': 12000, 'variance': 920.5, 'cash_book_total': 5000, 'is_closed': true, ...row,
         });
 
     check('a bill of the day arrives after the close: the same difference, and the closing then', (t) async {
@@ -817,6 +817,18 @@ void main() {
       server.bill('SAL-LATE', 129.8, 129.8);
       await open(t, []);
       expect(find.text('Cash over · + ₹920.50'), findsOneWidget);
+    });
+
+    check('closed before 20270316: the count against the book now, not called saved; History the same', (t) async {
+      closed({'cash_book_total': null});
+      server.bill('SAL-LATE', 129.8, 129.8);
+      await open(t, []);
+      expect(find.text('Cash over · + ₹790.70'), findsOneWidget);
+      expect(find.text('saved'), findsNothing);
+      expect(amount('Book balance was ₹11,079.50'), findsOneWidget);
+      await press(t, find.bySemanticsLabel('Day Book history'));
+      expect(find.text('Over ₹790.70'), findsOneWidget);
+      expect(find.text('₹11,209.30'), findsOneWidget);
     });
 
     check('closed without a count: nothing to compare', (t) async {

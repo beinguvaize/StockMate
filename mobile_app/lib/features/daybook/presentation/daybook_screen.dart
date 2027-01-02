@@ -778,15 +778,17 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
     // Read again after a save: the closing shown is from before it.
     final reading = ref.read(dayLedgerProvider(date)).isLoading;
     // Not against a closing that may lack the late cash.
-    final closed = ledger.closedVariance; // a closed day: what was saved
+    final closed = ledger.closedRow?.closedVerdict(ledger.bookNow);
     final verdict = ledger.isLocked
-        ? (closed == null ? null : _differenceVerdict(addUp([closed])))
+        ? (closed?.difference == null ? null : _differenceVerdict(closed!.difference!))
         : counted == null || ledger.lateUnread
             ? null
             : _countVerdict(counted, ledger.closingBal);
-    final saved = counted != null &&
-        ledger.savedPhysicalCash != null &&
-        (counted - ledger.savedPhysicalCash!).abs() < 0.005;
+    final saved = ledger.isLocked
+        ? closed?.saved ?? false
+        : counted != null &&
+            ledger.savedPhysicalCash != null &&
+            (counted - ledger.savedPhysicalCash!).abs() < 0.005;
     final tone = verdict?.$2 ?? Bl.body;
     final explained = counted == null || ledger.isLocked ? null
         : lateCountWords(addUp([counted, -ledger.closingBal]), ledger, money: dayBookMoney, day: _dayShort);
@@ -930,7 +932,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
           ],
         ),
       ),
-      if (ledger.closingWas case final was?)
+      if (closed?.closingWas case final was?)
         Padding(
           padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
           child: Text('Book balance was ${dayBookMoney(was)} when this day was closed',

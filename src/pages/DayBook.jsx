@@ -360,10 +360,7 @@ const DayBook = () => {
   const net = addUp(ledger.cashIn, -ledger.cashOut);
   const noRows = ledger.entries.length === 0;
   const countLook = varianceLook(variance);
-  const closedVerdict = ledger.isLocked ? closedDayVerdict({
-    savedCounted: ledger.savedPhysicalCash, savedVariance: ledger.savedVariance,
-    savedClosing: record?.closing_balance, bookNow: ledger.closingBal,
-  }) : null;
+  const closedVerdict = ledger.isLocked ? closedDayVerdict(record, ledger.closingBal) : null;
   const savedLook = lateUnread ? null : varianceLook(closedVerdict ? closedVerdict.variance : ledger.savedVariance);
   const varWords = (look, v) => look && (look.exact ? 'Exact match' : money(v, cy, { signed: true, plus: true }));
 
@@ -611,7 +608,7 @@ const DayBook = () => {
             </Box>
 
             <Box title="Cash Reconciliation" icon={Banknote}
-              right={savedLook && (
+              right={savedLook && closedVerdict?.saved !== false && (
                 <><span className="flex-1" /><Badge tone={savedLook.tone} className="px-[7px] py-0.5 text-[10.5px]"><Check size={10} /> Saved</Badge></>
               )}>
               <Line label="Book Balance" value={<span className={isDeficit ? 'text-bad-text' : ''}>{money(ledger.closingBal, cy)}</span>} />
