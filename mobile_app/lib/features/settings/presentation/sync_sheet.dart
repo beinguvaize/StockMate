@@ -50,6 +50,7 @@ SyncControlState watchSyncControl(WidgetRef ref, {bool showingSavedFigures = fal
   final sender = ref.watch(billSenderProvider);
   final waitingBills = sender.pendingBillCount;
   final owed = ref.watch(pendingSyncCountProvider).asData?.value ?? 0;
+  final followUps = ref.watch(billFollowUpCountProvider).asData?.value ?? 0;
   final settings = ref.watch(currentShopSyncSettingsProvider);
   final ctx = ref.watch(tenantContextProvider).valueOrNull;
   final limit = ref.watch(offlineLimitProvider);
@@ -58,7 +59,7 @@ SyncControlState watchSyncControl(WidgetRef ref, {bool showingSavedFigures = fal
     refused: ref.watch(refusedJobCountProvider).asData?.value ?? 0,
     refusedBills: ref.watch(refusedBillCountProvider).asData?.value ?? 0,
     waitingBills: waitingBills,
-    pending: (owed - waitingBills).clamp(0, 1 << 30),
+    pending: (owed - waitingBills - followUps).clamp(0, 1 << 30),
     syncing: ref.watch(syncBusyProvider) || sender.isSending,
     syncMode: settings.syncMode,
     sendMode: settings.sendBillsMode,
@@ -203,8 +204,10 @@ class _SyncSheetState extends ConsumerState<SyncSheet> {
               '${plainMessage(r.head!, noun: 'change', checkWhere: 'Sales on this phone')}');
         } else if (!r.reached) {
           _outcome = const _Done(SyncStrings.refreshFailed);
-        } else if (r.left == 0) {
+        } else if (r.clear) {
           _outcome = const _Done(SyncStrings.allSent);
+        } else if (r.held > 0) {
+          _outcome = _Done('${SyncStrings.billsWaiting(r.held)}.');
         }
       });
     } catch (e, st) {

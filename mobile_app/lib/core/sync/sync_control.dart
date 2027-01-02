@@ -21,6 +21,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:mobile_app/core/auth/offline_allowance.dart' show GraceInfo;
+import 'package:mobile_app/core/database/database.dart' show AppDatabase;
 import 'package:mobile_app/core/database/realtime_sync.dart';
 import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/design/bl_tokens.dart';
@@ -279,6 +280,61 @@ final refusedBillCountProvider = StreamProvider<int>((ref) {
       .map((r) => r.read<int>('c'));
 });
 
+/// A bill's own follow-ups (the amount received, a cancel) queue behind it as
+/// jobs of their own. While the bill itself is still on this phone they are
+/// part of it, not one more thing waiting: one bill is counted as 1.
+const _followUpsSql = '''
+  SELECT COUNT(*) AS c FROM sync_mutations f
+  WHERE f.status IN ('PENDING','PROCESSING')
+    AND ((f.action = 'update' AND f.target_table = 'sales') OR f.rpc_name = 'void_sale')
+    AND COALESCE(json_extract(f.payload, '\$.id'), json_extract(f.payload, '\$.p_id')) IN (
+      SELECT json_extract(b.payload, '\$.p_id') FROM sync_mutations b
+      WHERE b.rpc_name = 'process_sale' AND b.status IN ('PENDING','PROCESSING'))''';
+
+Selectable<int> _followUps(AppDatabase db) => db
+    .customSelect(_followUpsSql, readsFrom: {db.syncMutations})
+    .map((r) => r.read<int>('c'));
+
+final billFollowUpCountProvider = StreamProvider<int>(
+    (ref) => _followUps(ref.watch(databaseProvider)).watchSingle());
+
+/// Where a bill made here stands in this phone's outbox.
+enum BillOnPhone {
+  /// Kept on purpose (Send my bills).
+  held,
+
+  /// Owed to the network.
+  owed,
+
+  /// The server said no.
+  refused,
+
+  /// The server has it.
+  sent,
+}
+
+/// Null: there is no live job for the bill (withdrawn, or not made here).
+final billOnPhoneProvider = StreamProvider.autoDispose.family<BillOnPhone?, String>((ref, saleId) {
+  final db = ref.watch(databaseProvider);
+  return db
+      .customSelect(
+          "SELECT status AS s, target_table AS t FROM sync_mutations "
+          "WHERE rpc_name = 'process_sale' AND json_extract(payload, '\$.p_id') = ? "
+          "ORDER BY id DESC LIMIT 1",
+          variables: [Variable.withString(saleId)],
+          readsFrom: {db.syncMutations})
+      .watchSingleOrNull()
+      .map((r) => switch (r?.read<String>('s')) {
+            JobStatus.pending || JobStatus.processing =>
+              r!.read<String>('t') == SyncService.kWaitingSaleTable
+                  ? BillOnPhone.held
+                  : BillOnPhone.owed,
+            JobStatus.failed => BillOnPhone.refused,
+            JobStatus.success => BillOnPhone.sent,
+            _ => null,
+          });
+});
+
 /// True while a Sync now from the sheet runs (Send now reads
 /// [BillSender.isSending]).
 final syncBusyProvider = StateProvider<bool>((ref) => false);
@@ -287,10 +343,17 @@ final syncBusyProvider = StateProvider<bool>((ref) => false);
 
 /// What a Sync now came to, when it did not throw.
 class SyncNowResult {
-  const SyncNowResult({required this.left, required this.reached, this.head});
+  const SyncNowResult(
+      {required this.left, required this.reached, this.head, this.held = 0, this.clear = true});
 
   /// Changes still owed to the network afterwards (held bills not counted).
   final int left;
+
+  /// Bills held on purpose, still on this phone.
+  final int held;
+
+  /// Nothing at all is left here: no job owed, held or refused.
+  final bool clear;
 
   /// Whether the lists' refresh round reached the server.
   final bool reached;
@@ -314,9 +377,15 @@ class SyncActions {
       await svc.sync(force: true);
       // RealtimeSync logs a failed round and keeps the lists as they were.
       final reached = await _ref.read(realtimeSyncProvider).syncNow();
-      final left = (await svc.pendingCount()) - (await svc.waitingBillCount());
+      final owed = await svc.pendingCount();
+      final held = await svc.waitingBillCount();
+      final left = owed - held - (await _followUps(svc.db).getSingle());
       return SyncNowResult(
-          left: left < 0 ? 0 : left, reached: reached, head: left > 0 ? await headCode(svc) : null);
+          left: left < 0 ? 0 : left,
+          held: held,
+          clear: owed == 0 && await svc.failedCount() == 0,
+          reached: reached,
+          head: left > 0 ? await headCode(svc) : null);
     } finally {
       busy.state = false;
     }
