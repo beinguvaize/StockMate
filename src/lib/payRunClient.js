@@ -90,6 +90,10 @@ export async function readReply(res) {
     },
     alreadyPaidRuns: json.already_paid_runs || [],
     mustConfirm: json.must_confirm_already_paid === true,
+    // Every live run this costing read (20270224). The save sends it back so
+    // the server refuses only a run saved since. Absent from an older
+    // payroll-run: then nothing is sent and the server does not check.
+    seenRunIds: Array.isArray(json.seen_run_ids) ? json.seen_run_ids.map(String) : null,
   };
 }
 

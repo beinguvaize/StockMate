@@ -234,6 +234,9 @@ export const usePayroll = (tenantId) => {
       p_payment_method: record.paymentMethod || 'CASH',
       p_items:          record.items || [],
       p_processed_at:   record.processedAt || null,
+      // The runs the costing saw (20270224): the server refuses a run saved
+      // since. Not sent when payroll-run gave no list (it does not check then).
+      ...(Array.isArray(record.seenRunIds) ? { p_options: { seen_run_ids: record.seenRunIds } } : {}),
     }));
     if (error) {
       console.error('process_payroll_run error:', error);
