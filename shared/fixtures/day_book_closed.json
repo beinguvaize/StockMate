@@ -1,0 +1,145 @@
+{
+ "about": "Day Book: the difference a closed day shows. Read by the web (src/lib/dayBookView.test.js) and the phone (mobile_app/test/daybook_late_cash_test.dart). `row` is the day's day_book row, `book` its closing as the book reads now (null: not known); `saved` when the difference is the saved one, `closing` the closing it belongs to (the one in History), `closingWas` the closing in \"Book balance was ... when this day was closed\". Made-up figures.",
+ "cases": [
+  {
+   "name": "a bill of the day came after the close: the saved difference",
+   "row": {
+    "closing_balance": 11079.5,
+    "physical_cash": 12000,
+    "variance": 920.5,
+    "cash_book_total": 5000
+   },
+   "book": 11209.3,
+   "difference": 920.5,
+   "saved": true,
+   "closing": 11079.5,
+   "closingWas": 11079.5
+  },
+  {
+   "name": "nothing came since",
+   "row": {
+    "closing_balance": 11079.5,
+    "physical_cash": 12000,
+    "variance": 920.5,
+    "cash_book_total": 5000
+   },
+   "book": 11079.5,
+   "difference": 920.5,
+   "saved": true,
+   "closing": 11079.5,
+   "closingWas": null
+  },
+  {
+   "name": "balanced, and money went out of the day since",
+   "row": {
+    "closing_balance": 1000,
+    "physical_cash": 1000,
+    "variance": 0,
+    "cash_book_total": 5000
+   },
+   "book": 950,
+   "difference": 0,
+   "saved": true,
+   "closing": 1000,
+   "closingWas": 1000
+  },
+  {
+   "name": "short, and a bill was cancelled since",
+   "row": {
+    "closing_balance": 500,
+    "physical_cash": 450,
+    "variance": -50,
+    "cash_book_total": 5000
+   },
+   "book": 450,
+   "difference": -50,
+   "saved": true,
+   "closing": 500,
+   "closingWas": 500
+  },
+  {
+   "name": "a count and no saved difference: against the closing it was saved with",
+   "row": {
+    "closing_balance": 1000,
+    "physical_cash": 1100,
+    "variance": null,
+    "cash_book_total": 5000
+   },
+   "book": 1200,
+   "difference": 100,
+   "saved": false,
+   "closing": 1000,
+   "closingWas": 1000
+  },
+  {
+   "name": "closed without a count",
+   "row": {
+    "closing_balance": 500,
+    "physical_cash": null,
+    "variance": null,
+    "cash_book_total": 5000
+   },
+   "book": 450,
+   "difference": null,
+   "saved": false,
+   "closing": 500,
+   "closingWas": null
+  },
+  {
+   "name": "the book now is not known: what was saved",
+   "row": {
+    "closing_balance": 1000,
+    "physical_cash": 1100,
+    "variance": 100,
+    "cash_book_total": null
+   },
+   "book": null,
+   "difference": 100,
+   "saved": true,
+   "closing": 1000,
+   "closingWas": null
+  },
+  {
+   "name": "closed before 20270316, nothing changed",
+   "row": {
+    "closing_balance": 500,
+    "physical_cash": 450,
+    "variance": -50,
+    "cash_book_total": null
+   },
+   "book": 500,
+   "difference": -50,
+   "saved": true,
+   "closing": 500,
+   "closingWas": null
+  },
+  {
+   "name": "closed before 20270316 with a sum that was wrong: the book now, which is not what was saved",
+   "row": {
+    "closing_balance": 4500,
+    "physical_cash": 1000,
+    "variance": -3500,
+    "cash_book_total": null
+   },
+   "book": 1000,
+   "difference": 0,
+   "saved": false,
+   "closing": 1000,
+   "closingWas": 4500
+  },
+  {
+   "name": "closed before 20270316, and a bill came after the close: no later day tells it",
+   "row": {
+    "closing_balance": 1000,
+    "physical_cash": 1200,
+    "variance": 200,
+    "cash_book_total": null
+   },
+   "book": 1200,
+   "difference": 0,
+   "saved": false,
+   "closing": 1200,
+   "closingWas": 1000
+  }
+ ]
+}

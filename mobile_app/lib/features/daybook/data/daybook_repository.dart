@@ -902,6 +902,7 @@ DayBookLedger computeDayBookLedger({
     hasOpening: hasOpening,
     savedPhysicalCash: rec?.physicalCash,
     savedVariance: rec?.variance,
+    closedRow: isLocked ? rec : null,
     carried: carried,
     carriedWaits: carriedWaits,
     carriedHeld: carriedHeld,
