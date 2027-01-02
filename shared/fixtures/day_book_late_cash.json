@@ -517,7 +517,7 @@
    "opening": 990,
    "locked": false,
    "diff": 50,
-   "line": "Bills, payments or changes of earlier days, saved later. If your opening count already was without this cash, save the opening again.",
+   "line": "Bills, payments or changes of earlier days, saved later. If your opening count was already without this cash, save the opening again.",
    "count": null,
    "lastLate": null
   },

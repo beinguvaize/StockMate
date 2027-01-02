@@ -190,6 +190,11 @@ class DaybookMutations extends AsyncNotifier<void> {
     }
     _readAgain(date);
     final ledger = await ref.read(dayLedgerProvider(date).future);
+    if (ledger.lateUnread) {
+      // The page has Try again in place of the slide.
+      throw const DayNotSaved('The cash that arrived after the close could not be read, so the day was not closed. '
+          'Check your internet and press Try again.');
+    }
     if (ledger.fromCache || ledger.dayUnknown || ledger.stamp == null) {
       throw StateError('$date was not read in full');
     }

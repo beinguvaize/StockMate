@@ -44,7 +44,7 @@ String lateWords(DayBookLedger l, {required String Function(double) money, requi
         "${l.isLocked ? '' : " If so, today's count will be ${money(e.amount)} $short, and ${e.whole ? 'the two cancel out' : 'that much cancels out'}."}";
   }
   if (!l.hasOpening || l.isLocked) return _what;
-  return '$_what If your opening count already ${more ? 'had' : 'was without'} this cash, save the opening again.';
+  return '$_what If your opening count ${more ? 'already had' : 'was already without'} this cash, save the opening again.';
 }
 
 /// Under the difference of today's count; null for nothing to say.
