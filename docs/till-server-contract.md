@@ -100,6 +100,33 @@ ENTERPRISE (a trial counts as PRO), else 7. Counted from the last time the
 till reached the server. `server_time` is what the till compares its clock
 with (warn above `clock_warn_minutes`).
 
+### `till_unregister(p_device_id uuid) -> jsonb` (DRAFT, 20270268, not applied)
+
+Takes a PC out of the shop that was linked by mistake and never did anything.
+Only the shop's OWNER, signed in within the last 10 minutes or with a second
+factor.
+
+- `{ "ok": true, "removed": true, "duplicate": false, "device_id": "…",
+  "prefix": "C2", "removed_at": "…", "server_time": "…" }`. Asked again:
+  the same with `duplicate: true`, for any login of the shop and without a
+  fresh sign-in, so a till that lost the answer can find out.
+- `{ "ok": false, "reason": "…", "registered": true }`: nothing was changed.
+  `not_owner`, `reauth_required`, `not_a_till`, `has_entries` (the server has
+  seen a bill, a shift, a refused entry or a payment of this till).
+- `{ "ok": false, "reason": "device_unknown", "registered": false }`: not a
+  device of this shop.
+
+An entry that comes in the same moment either keeps the till in
+(`has_entries`) or is refused with `TILL_DEVICE_UNKNOWN`; `till_key_deposit`
+then ends in an error with that text.
+
+Afterwards its bills, shifts and key are refused as from an unknown till,
+`till_key_fetch` answers `not_found`, an entry sent with its device header is
+saved with `device_id` empty,
+`till_register` raises `DEVICE_INVALID`, `till_status` gives
+`device.kind = "REMOVED"`, and its prefix is never handed out again. The same
+PC can be linked again only as a new device.
+
 ---
 
 ## 5. Bill maths
