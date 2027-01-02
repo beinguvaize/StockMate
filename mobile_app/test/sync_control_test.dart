@@ -212,6 +212,7 @@ void main() {
     int pending = 0,
     int refused = 0,
     int refusedBills = 0,
+    int followUps = 0,
     bool syncing = false,
     DateTime? lastRefresh,
   }) =>
@@ -227,6 +228,7 @@ void main() {
         pendingSyncCountProvider.overrideWith((ref) => Stream.value(pending)),
         refusedJobCountProvider.overrideWith((ref) => Stream.value(refused)),
         refusedBillCountProvider.overrideWith((ref) => Stream.value(refusedBills)),
+        billFollowUpCountProvider.overrideWith((ref) => Stream.value(followUps)),
         syncBusyProvider.overrideWith((ref) => syncing),
         minuteTickProvider.overrideWith((ref) => Stream.value(t0)),
         lastRefreshProvider.overrideWith((ref) => Stream.value(lastRefresh)),
@@ -451,6 +453,20 @@ void main() {
   });
 
   group('Sheet: bills waiting (phsync-06)', () {
+    // The amount received on a bill is a job of its own behind it.
+    testUi('1 bill and its amount received: 1 bill, above and below', (tester) async {
+      sender.count = 1;
+      await openSheet(
+          tester,
+          base(owner,
+              pending: 2,
+              followUps: 1,
+              lastRefresh: t0,
+              settings: const ShopSyncSettings(sendBillsMode: SendBillsMode.endOfDay)));
+      expect(text(tester, 'sync-sheet-title'), '1 bill waiting');
+      expect(text(tester, 'sync-sheet-waiting'), '1 bill');
+    });
+
     testUi('amber banner, 7 bills, Send now calls the existing send once', (tester) async {
       sender
         ..count = 7

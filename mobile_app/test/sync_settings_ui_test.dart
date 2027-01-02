@@ -18,7 +18,8 @@ import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/database/sync_status_pill.dart'
     show connectivityProvider, pendingSyncCountProvider;
 import 'package:mobile_app/core/sync/bill_sender.dart';
-import 'package:mobile_app/core/sync/sync_control.dart' show refusedBillCountProvider;
+import 'package:mobile_app/core/sync/sync_control.dart'
+    show billFollowUpCountProvider, refusedBillCountProvider;
 import 'package:mobile_app/core/sync/shop_sync_settings.dart';
 import 'package:mobile_app/core/sync/sync_strings.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart';
@@ -136,6 +137,7 @@ void main() {
             Stream.value(offline ? ConnectivityResult.none : ConnectivityResult.wifi)),
         pendingSyncCountProvider.overrideWith((ref) => Stream.value(pending)),
         refusedBillCountProvider.overrideWith((ref) => Stream.value(0)),
+        billFollowUpCountProvider.overrideWith((ref) => Stream.value(0)),
         minuteTickProvider.overrideWith((ref) => Stream.value(t0)),
         lastRefreshProvider.overrideWith((ref) => Stream.value(lastRefresh)),
         waitingBillIdsProvider.overrideWith((ref) => Stream.value(waitingIds)),

@@ -15,7 +15,8 @@ import 'package:mobile_app/core/database/sync_status_pill.dart' show connectivit
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/sync/bill_sender.dart';
 import 'package:mobile_app/core/sync/shop_sync_settings.dart';
-import 'package:mobile_app/core/sync/sync_control.dart' show refusedBillCountProvider;
+import 'package:mobile_app/core/sync/sync_control.dart'
+    show billFollowUpCountProvider, refusedBillCountProvider;
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
 import 'package:mobile_app/features/settings/data/bill_settings_store.dart';
 import 'package:mobile_app/features/settings/data/profile_memory.dart';
@@ -119,6 +120,7 @@ void main() {
       connectivityProvider.overrideWith((ref) => Stream.value(ConnectivityResult.wifi)),
       pendingSyncCountProvider.overrideWith((ref) => Stream.value(0)),
       refusedBillCountProvider.overrideWith((ref) => Stream.value(0)),
+      billFollowUpCountProvider.overrideWith((ref) => Stream.value(0)),
       profileRowReaderProvider.overrideWithValue((id) => read(id, 'whole')),
       saleProfileReaderProvider.overrideWithValue((id) async =>
           (await read(id, 'sale'))?..remove('gst_registration_type')..remove('logo_url')),

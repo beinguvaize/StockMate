@@ -1,3 +1,4 @@
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -5,7 +6,14 @@ import 'package:mobile_app/core/utils/shop_time.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/offline_sales_ui.dart';
+import 'package:mobile_app/core/database/sync_status_pill.dart'
+    show connectivityProvider;
 import 'package:mobile_app/core/design/bl_widgets.dart';
+import 'package:mobile_app/core/sync/bill_sender.dart';
+import 'package:mobile_app/core/sync/sync_control.dart';
+import 'package:mobile_app/core/sync/sync_modes.dart';
+import 'package:mobile_app/core/sync/sync_strings.dart';
+import 'package:mobile_app/core/sync/sync_ui.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
@@ -451,6 +459,47 @@ class _SummaryHeader extends StatelessWidget {
   }
 }
 
+/// The line under a bill that is still on this phone. Held on purpose (Send my
+/// bills) it waits, in amber; refused, or owed to the network, it is red.
+class UnsentBillLine extends ConsumerWidget {
+  const UnsentBillLine(this.sale, {super.key});
+  final Sale sale;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final held = _heldWords(ref);
+    return Text(held ?? 'Not sent · tap to retry',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: Bl.inter(12,
+            w: FontWeight.w600, c: held == null ? Bl.red : Bl.amberDeep));
+  }
+
+  /// Null: not a held bill.
+  String? _heldWords(WidgetRef ref) {
+    if (sale.syncState != 'pending') return null;
+    final bills = ref.watch(billsOnPhoneProvider);
+    final sender = ref.watch(billSenderProvider);
+    final onPhone = bills.valueOrNull;
+    if (onPhone == null) return bills.hasError ? null : SyncStrings.waitingRow;
+    final held = onPhone[sale.id];
+    // Just sent: the list is still being read again.
+    if (held == null) return SyncStrings.syncing;
+    if (!held) {
+      return sender.mode != SendBillsMode.atOnce && sender.isSending
+          ? SyncStrings.syncing
+          : null;
+    }
+    if (ref.watch(connectivityProvider).valueOrNull == ConnectivityResult.none) {
+      return '${SyncStrings.waitingRow} · ${SyncStrings.noInternet}';
+    }
+    final at = sender.nextSendAt;
+    if (at == null) return SyncStrings.waitingRow;
+    final now = ref.watch(minuteTickProvider).valueOrNull ?? DateTime.now();
+    return '${SyncStrings.waitingRow} · ${SyncStrings.sendsIn(minutesUntil(at, now))}';
+  }
+}
+
 class _SaleRow extends ConsumerWidget {
   final Sale sale;
   final String name;
@@ -559,8 +608,7 @@ class _SaleRow extends ConsumerWidget {
                   if (sale.isUnsynced)
                     Padding(
                       padding: const EdgeInsets.only(top: 5),
-                      child: Text('Not sent · tap to retry',
-                          style: Bl.inter(12, w: FontWeight.w600, c: Bl.red)),
+                      child: UnsentBillLine(sale),
                     )
                   else if (voided)
                     Padding(

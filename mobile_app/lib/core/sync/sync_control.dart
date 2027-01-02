@@ -21,6 +21,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:mobile_app/core/auth/offline_allowance.dart' show GraceInfo;
+import 'package:mobile_app/core/database/database.dart' show AppDatabase;
 import 'package:mobile_app/core/database/realtime_sync.dart';
 import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/design/bl_tokens.dart';
@@ -279,6 +280,40 @@ final refusedBillCountProvider = StreamProvider<int>((ref) {
       .map((r) => r.read<int>('c'));
 });
 
+/// A bill's own follow-ups (the amount received, a cancel) queue behind it as
+/// jobs of their own. While the bill itself is still on this phone they are
+/// part of it, not one more thing waiting: one bill is counted as 1.
+const _followUpsSql = '''
+  SELECT COUNT(*) AS c FROM sync_mutations f
+  WHERE f.status IN ('PENDING','PROCESSING')
+    AND ((f.action = 'update' AND f.target_table = 'sales') OR f.rpc_name = 'void_sale')
+    AND COALESCE(json_extract(f.payload, '\$.id'), json_extract(f.payload, '\$.p_id')) IN (
+      SELECT json_extract(b.payload, '\$.p_id') FROM sync_mutations b
+      WHERE b.rpc_name = 'process_sale' AND b.status IN ('PENDING','PROCESSING'))''';
+
+Selectable<int> _followUps(AppDatabase db) => db
+    .customSelect(_followUpsSql, readsFrom: {db.syncMutations})
+    .map((r) => r.read<int>('c'));
+
+final billFollowUpCountProvider = StreamProvider<int>(
+    (ref) => _followUps(ref.watch(databaseProvider)).watchSingle());
+
+/// Bills made here that the server does not have yet, by sale id: true when
+/// held on purpose (Send my bills), false when owed to the network.
+final billsOnPhoneProvider = StreamProvider<Map<String, bool>>((ref) {
+  final db = ref.watch(databaseProvider);
+  return db
+      .customSelect(
+          "SELECT json_extract(payload, '\$.p_id') AS id, target_table AS t FROM sync_mutations "
+          "WHERE rpc_name = 'process_sale' AND status IN ('PENDING','PROCESSING')",
+          readsFrom: {db.syncMutations})
+      .watch()
+      .map((rows) => {
+            for (final r in rows)
+              r.readNullable<String>('id') ?? '': r.read<String>('t') == SyncService.kWaitingSaleTable
+          });
+});
+
 /// True while a Sync now from the sheet runs (Send now reads
 /// [BillSender.isSending]).
 final syncBusyProvider = StateProvider<bool>((ref) => false);
@@ -314,7 +349,9 @@ class SyncActions {
       await svc.sync(force: true);
       // RealtimeSync logs a failed round and keeps the lists as they were.
       final reached = await _ref.read(realtimeSyncProvider).syncNow();
-      final left = (await svc.pendingCount()) - (await svc.waitingBillCount());
+      final left = (await svc.pendingCount()) -
+          (await svc.waitingBillCount()) -
+          (await _followUps(svc.db).getSingle());
       return SyncNowResult(
           left: left < 0 ? 0 : left, reached: reached, head: left > 0 ? await headCode(svc) : null);
     } finally {
