@@ -7,10 +7,14 @@ import { MemoryRouter } from 'react-router-dom';
  * Smoke tests: Labels, Bulk add (every caller) and Data tools render in the
  * redesign look with their data stubbed. No network.
  */
-const state = { owner: true };
+const state = { owner: true, canEditInventory: true };
 vi.mock('../lib/supabase', () => ({ supabase: { from: () => ({}) }, restInsert: async () => ({ error: null }), restRpc: async () => ({ error: null }) }));
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', currentTenant: { name: 'Sample Shop' }, businessProfile: { name: 'Sample Shop' } }) }));
-vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ isOwner: state.owner }) }));
+vi.mock('../context/AuthContext', () => ({ useAuth: () => ({
+  isOwner: state.owner,
+  // Labels asks this before offering to write products.barcode.
+  hasPermission: () => state.canEditInventory,
+}) }));
 vi.mock('../hooks/useInventory', () => ({ useInventory: () => ({ products: [{ id: 'p1' }, { id: 'p2' }] }) }));
 vi.mock('../hooks/usePeople', () => ({ usePeople: () => ({ clients: [{ id: 'c1', name: 'Client' }] }) }));
 vi.mock('../hooks/useSales', () => ({ useSales: () => ({ sales: [] }) }));
