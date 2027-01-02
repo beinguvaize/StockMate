@@ -1,3 +1,5 @@
+import 'dart:math' show max;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
@@ -31,10 +33,12 @@ class DayBookHistoryScreen extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Bl.tight(15, w: FontWeight.w700)),
+            // Money is made smaller before it is cut.
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(value,
+                  maxLines: 1, style: Bl.tight(15, w: FontWeight.w700)),
+            ),
             const SizedBox(height: 1),
             Text(label,
                 maxLines: 1,
@@ -44,7 +48,7 @@ class DayBookHistoryScreen extends ConsumerWidget {
         ),
       );
 
-  Widget _status(DayBookRecord r, double? v) {
+  BlStatusPill _status(DayBookRecord r, double? v) {
     if (!r.isClosed) return BlStatusPill.yellow('Open');
     if (v == null) return BlStatusPill.grey('Closed');
     if (v.abs() < 0.01) return BlStatusPill.green('Balanced');
@@ -113,15 +117,19 @@ class DayBookHistoryScreen extends ConsumerWidget {
                                 style: Bl.inter(13,
                                     w: FontWeight.w500, c: Bl.body)),
                             const SizedBox(height: 6),
-                            Text(
-                                net < 0
-                                    ? '− ${Money.inr(-net)}'
-                                    : Money.inr(net),
-                                style: Bl.tight(36,
-                                    w: FontWeight.w700,
-                                    ls: -0.04,
-                                    h: 1.05,
-                                    c: net < 0 ? Bl.redDeep : _greenDeep)),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                  net < 0
+                                      ? '− ${Money.inr(-net)}'
+                                      : Money.inr(net),
+                                  maxLines: 1,
+                                  style: Bl.tight(36,
+                                      w: FontWeight.w700,
+                                      ls: -0.04,
+                                      h: 1.05,
+                                      c: net < 0 ? Bl.redDeep : _greenDeep)),
+                            ),
                             const SizedBox(height: 14),
                             Row(
                               children: [
@@ -159,57 +167,23 @@ class DayBookHistoryScreen extends ConsumerWidget {
                               child: Row(
                                 children: [
                                   Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Flexible(
-                                              child: Text(
-                                                  dayBookDateLabel(r.date,
-                                                      year: !r.date.startsWith(
-                                                          '$thisYear')),
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: Bl.tight(14.5,
-                                                      w: FontWeight.w600)),
-                                            ),
-                                            const SizedBox(width: 6),
-                                            _status(r, shown(r).difference),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                            // Sales and expenses are written to
-                                            // the row when the day is locked;
-                                            // until then they are zero, not
-                                            // "nothing sold".
-                                            r.isClosed
-                                                ? 'Sales ${Money.inr(r.totalSales)} · Expenses ${Money.inr(r.totalExpenses)}'
-                                                : 'Not closed yet',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: Bl.inter(12, c: _grey)),
-                                      ],
+                                    child: _DayRow(
+                                      date: dayBookDateLabel(r.date,
+                                          year: !r.date
+                                              .startsWith('$thisYear')),
+                                      status: _status(r, shown(r).difference),
+                                      money: dayBookMoney(r.isClosed
+                                          ? shown(r).closing
+                                          : r.openingBalance),
+                                      moneyLabel:
+                                          r.isClosed ? 'closing' : 'opening',
+                                      // Sales and expenses are written to the
+                                      // row when the day is locked; until then
+                                      // they are zero, not "nothing sold".
+                                      detail: r.isClosed
+                                          ? 'Sales ${Money.inr(r.totalSales)} · Expenses ${Money.inr(r.totalExpenses)}'
+                                          : 'Not closed yet',
                                     ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.end,
-                                    children: [
-                                      Text(
-                                          dayBookMoney(r.isClosed
-                                              ? shown(r).closing
-                                              : r.openingBalance),
-                                          style: Bl.tight(14.5,
-                                              w: FontWeight.w600)),
-                                      Text(r.isClosed ? 'closing' : 'opening',
-                                          style:
-                                              Bl.inter(11.5, c: _grey)),
-                                    ],
                                   ),
                                   const SizedBox(width: 8),
                                   const BlIcon(BlIcons.chevronRight,
@@ -228,5 +202,88 @@ class DayBookHistoryScreen extends ConsumerWidget {
         ),
       ),
     );
+  }
+}
+
+/// One day. The date and the money are never cut: the pill takes its own line
+/// when it does not fit beside the date, and the money goes below when the two
+/// cannot stand side by side (a narrow phone, large text).
+class _DayRow extends StatelessWidget {
+  const _DayRow({
+    required this.date,
+    required this.status,
+    required this.money,
+    required this.moneyLabel,
+    required this.detail,
+  });
+  final String date;
+  final BlStatusPill status;
+  final String money;
+  final String moneyLabel;
+  final String detail;
+
+  static const _gap = 10.0;
+  static const _pillPadding = 16.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final strong = Bl.tight(14.5, w: FontWeight.w600);
+    final small = Bl.inter(11.5, c: _grey);
+    double width(String text, TextStyle style) {
+      final p = TextPainter(
+        text: TextSpan(
+            text: text, style: DefaultTextStyle.of(context).style.merge(style)),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+        maxLines: 1,
+      )..layout();
+      final w = p.width;
+      p.dispose();
+      return w;
+    }
+
+    final left = max(width(date, strong),
+        width(status.text, Bl.tight(11, w: FontWeight.w600, ls: 0)) + _pillPadding);
+    final right = max(width(money, strong), width(moneyLabel, small));
+
+    final day = Wrap(
+      spacing: 6,
+      runSpacing: 3,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [Text(date, style: strong), status],
+    );
+    final more = Text(detail, style: Bl.inter(12, c: _grey));
+
+    return LayoutBuilder(builder: (context, box) {
+      final beside = left + _gap + right <= box.maxWidth;
+      return beside
+          ? Row(children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [day, const SizedBox(height: 2), more],
+                ),
+              ),
+              const SizedBox(width: _gap),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [Text(money, style: strong), Text(moneyLabel, style: small)],
+              ),
+            ])
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                day,
+                const SizedBox(height: 3),
+                Wrap(
+                  spacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [Text(money, style: strong), Text(moneyLabel, style: small)],
+                ),
+                const SizedBox(height: 2),
+                more,
+              ],
+            );
+    });
   }
 }
