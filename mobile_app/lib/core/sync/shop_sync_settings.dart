@@ -99,6 +99,13 @@ ShopSyncSettings _fromCache(SharedPreferences prefs, String tenantId) =>
     ShopSyncSettings.fromValues(prefs.getString(syncCacheKey(tenantId, syncModeKey)),
         prefs.getString(syncCacheKey(tenantId, sendBillsModeKey)));
 
+/// Whether shop [tenantId]'s Send my bills was read as At once (the copy kept
+/// at every read and change). False when it was never read.
+Future<bool> sendsAtOnce(String tenantId) async =>
+    (await SharedPreferences.getInstance())
+        .getString(syncCacheKey(tenantId, sendBillsModeKey)) ==
+    sendBillsModeValue(SendBillsMode.atOnce);
+
 /// The cached value (if any), then the server's. Testable without Riverpod.
 Stream<ShopSyncSettings> loadShopSyncSettings(
     String? tenantId, ShopSettingsStore store) async* {
@@ -108,9 +115,13 @@ Stream<ShopSyncSettings> loadShopSyncSettings(
   }
   SharedPreferences? prefs;
   var current = ShopSyncSettings.defaults;
+  // A first read is told even when it equals the default: until then At once
+  // was a guess ([sendsAtOnce]).
+  var known = false;
   try {
     prefs = await SharedPreferences.getInstance();
     current = _fromCache(prefs, tenantId);
+    known = prefs.containsKey(syncCacheKey(tenantId, sendBillsModeKey));
   } catch (e) {
     debugPrint('[syncSettings] cache read failed: $e');
   }
@@ -122,7 +133,7 @@ Stream<ShopSyncSettings> loadShopSyncSettings(
         syncCacheKey(tenantId, syncModeKey), syncModeValue(server.storedSyncMode));
     await prefs?.setString(syncCacheKey(tenantId, sendBillsModeKey),
         sendBillsModeValue(server.sendBillsMode));
-    if (server != current) yield server;
+    if (server != current || !known) yield server;
   } catch (e) {
     debugPrint('[syncSettings] could not read the shop sync settings; keeping $current: $e');
   }

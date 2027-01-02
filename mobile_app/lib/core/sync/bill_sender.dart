@@ -1,7 +1,11 @@
 // When waiting bills are sent (send_bills_mode).
 //
 //   at_once      nothing waits: every sale goes the moment it is made, as in
-//                1.7.41. Switching to at_once sends anything still waiting.
+//                1.7.41. A bill still held from an earlier setting is handed
+//                to the ordinary queue, which sends it when the phone can
+//                reach the server (reconnect, start, the next sync) and never
+//                holds it again. Only bills of the open shop, and only when
+//                that shop's own setting was read as at_once.
 //   ten_minutes  a send every 10 min / hour (±10 %), only while the app is in
 //   hour         the foreground; coming back after the time ran out sends at
 //                once; a cold start with a bill older than the interval too.
@@ -13,23 +17,36 @@
 // fake_async.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
+import 'package:drift/drift.dart' show BooleanExpressionOperators, Value;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:mobile_app/core/auth/tenant_provider.dart' show tenantContextProvider;
+import 'package:mobile_app/core/database/database.dart' show SyncMutation, SyncMutationsCompanion;
 import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/sync/shop_sync_settings.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
 
 class BillSender extends ChangeNotifier {
   BillSender(this.sync,
-      {Random? random, DateTime Function()? now, this.intervalFor = sendInterval})
+      {Random? random,
+      DateTime Function()? now,
+      this.intervalFor = sendInterval,
+      this.atOnceShop = _noShop})
       : _random = random ?? Random(),
         _now = now ?? DateTime.now;
 
   /// The send interval per mode ([sendInterval]; tests shrink it).
   final Duration? Function(SendBillsMode) intervalFor;
+
+  /// The open shop's id when its Send my bills is known to be At once, else
+  /// null. [mode] alone cannot say: it is at_once until the setting is read,
+  /// and the last shop's for a moment when another one is opened.
+  final Future<String?> Function() atOnceShop;
+  static Future<String?> _noShop() async => null;
 
   final SyncService sync;
   final Random _random;
@@ -63,7 +80,7 @@ class BillSender extends ChangeNotifier {
   /// The last send's outcome (null before the first).
   FlushResult? get lastResult => _lastResult;
 
-  bool get isSending => _flushing != null;
+  bool get isSending => _flushing != null || _sendingHeld;
 
   /// Begin: watch the count, schedule, and send a bill already overdue
   /// (the app was killed while bills waited).
@@ -71,11 +88,13 @@ class BillSender extends ChangeNotifier {
     if (_started) return;
     _started = true;
     _countSub = sync.watchWaitingBillCount().listen((n) {
+      if (n > 0) _sendHeldAtOnce();
       if (n == _pending) return;
       _pending = n;
       notifyListeners();
     });
     _pending = await sync.waitingBillCount();
+    await _sendHeldAtOnce();
     await _sendIfOverdue();
     _schedule();
     notifyListeners();
@@ -91,15 +110,80 @@ class BillSender extends ChangeNotifier {
 
   /// The shop's send_bills_mode. Takes effect at once.
   void setMode(SendBillsMode mode) {
-    if (mode == _mode) return;
+    if (mode == _mode) {
+      // Read again, or another shop: its held bills may go now.
+      _sendHeldAtOnce();
+      return;
+    }
     _mode = mode;
     sync.sendBillsMode = mode;
-    if (mode == SendBillsMode.atOnce) {
-      // Nothing may wait in at_once: send what is left from the old mode.
-      unawaited(flushNow());
-    }
+    // Nothing may wait in at_once: send what is left from the old mode.
+    _sendHeldAtOnce();
     _schedule();
     notifyListeners();
+  }
+
+  bool _disposed = false;
+  bool _sendingHeld = false;
+  bool _heldAgain = false;
+  Future<void>? _heldRun;
+
+  /// At once: the open shop's held bills become ordinary owed jobs, in one
+  /// write, each keeping its place, its id and what follows it. From then on
+  /// the queue's own rules send them, also after a restart. flushWaitingBills
+  /// is not used: it holds a bill again when it could not be delivered.
+  Future<void> _sendHeldAtOnce() {
+    if (_mode != SendBillsMode.atOnce || _disposed) return Future.value();
+    _heldAgain = true;
+    return _heldRun ??= () async {
+      try {
+        while (_heldAgain && !_disposed) {
+          _heldAgain = false;
+          await _releaseHeld();
+        }
+      } catch (e) {
+        debugPrint('[bills] held bills not handed on: $e');
+      } finally {
+        _heldRun = null;
+        if (_sendingHeld) {
+          _sendingHeld = false;
+          if (!_disposed) notifyListeners();
+        }
+      }
+    }();
+  }
+
+  Future<void> _releaseHeld() async {
+    final shop = await atOnceShop();
+    // A send under way puts back what it could not deliver; it calls again.
+    if (shop == null || _mode != SendBillsMode.atOnce || _flushing != null) return;
+    final db = sync.db;
+    final released = await db.transaction(() async {
+      final held = await (db.select(db.syncMutations)
+            ..where((t) =>
+                t.targetTable.equals(SyncService.kWaitingSaleTable) &
+                t.status.isIn(JobStatus.owed)))
+          .get();
+      final ids = [for (final j in held) if (_shopOf(j) == shop) j.id];
+      if (ids.isEmpty) return 0;
+      return (db.update(db.syncMutations)
+            ..where((t) =>
+                t.id.isIn(ids) & t.targetTable.equals(SyncService.kWaitingSaleTable)))
+          .write(const SyncMutationsCompanion(targetTable: Value(SyncService.kSaleTable)));
+    });
+    if (released == 0) return;
+    debugPrint('[bills] at once: $released held, now in the queue');
+    _sendingHeld = true;
+    if (!_disposed) notifyListeners();
+    await sync.sync(force: true);
+  }
+
+  static String? _shopOf(SyncMutation job) {
+    try {
+      return (jsonDecode(job.payload) as Map)['p_tenant_id']?.toString();
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Send every waiting bill now ("Send now", and the timer). Waits for the
@@ -126,8 +210,9 @@ class BillSender extends ChangeNotifier {
     } finally {
       _flushing = null;
       _pending = await sync.waitingBillCount();
+      if (_pending > 0) _sendHeldAtOnce(); // set to At once meanwhile
       _schedule();
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -182,6 +267,7 @@ class BillSender extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _timer?.cancel();
     _countSub?.cancel();
     super.dispose();
@@ -189,7 +275,10 @@ class BillSender extends ChangeNotifier {
 }
 
 final billSenderProvider = ChangeNotifierProvider<BillSender>((ref) {
-  final s = BillSender(ref.watch(syncServiceProvider));
+  final s = BillSender(ref.watch(syncServiceProvider), atOnceShop: () async {
+    final shop = ref.read(tenantContextProvider).valueOrNull?.tenantId;
+    return shop != null && await sendsAtOnce(shop) ? shop : null;
+  });
   ref.listen<AsyncValue<ShopSyncSettings>>(shopSyncSettingsProvider, (_, next) {
     final v = next.valueOrNull;
     if (v != null) s.setMode(v.sendBillsMode);

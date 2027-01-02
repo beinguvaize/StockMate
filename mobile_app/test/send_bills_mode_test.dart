@@ -331,7 +331,8 @@ void main() {
         };
 
     Future<BillSender> make(SendBillsMode mode, {DateTime Function()? now}) async {
-      final s = BillSender(svc, random: _Mid(), intervalFor: scaled, now: now);
+      final s = BillSender(svc,
+          random: _Mid(), intervalFor: scaled, now: now, atOnceShop: () async => 'T1');
       s.setMode(mode);
       await s.start();
       addTearDown(s.dispose);
