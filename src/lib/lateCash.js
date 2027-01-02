@@ -44,7 +44,7 @@ export function lateWords(late, explained, { typed = false, locked = false, mone
     return `${day(date)} was counted ${money(Math.abs(was))} ${over}. This cash ${then} and entered here later.`
       + (locked ? '' : ` If so, today's count will be ${money(amount)} ${short}, and ${whole ? 'the two cancel out' : 'that much cancels out'}.`);
   }
-  return typed && !locked ? `${WHAT} If your opening count already ${late > 0 ? 'had' : 'was without'} this cash, save the opening again.` : WHAT;
+  return typed && !locked ? `${WHAT} If your opening count ${late > 0 ? 'already had' : 'was already without'} this cash, save the opening again.` : WHAT;
 }
 
 /** Under the difference of today's count, where somebody would look for the cash; null for nothing to say. */

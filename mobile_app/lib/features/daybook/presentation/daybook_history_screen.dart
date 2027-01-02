@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/features/daybook/data/day_book_rules.dart';
 import 'package:mobile_app/features/daybook/data/daybook_models.dart';
 import 'package:mobile_app/features/daybook/presentation/daybook_screen.dart'
     show dayBookDateLabel;
@@ -48,8 +49,8 @@ class DayBookHistoryScreen extends ConsumerWidget {
     if (v == null) return BlStatusPill.grey('Closed');
     if (v.abs() < 0.01) return BlStatusPill.green('Balanced');
     return v > 0
-        ? BlStatusPill.grey('Over ${Money.inr(v)}')
-        : BlStatusPill.red('Short ${Money.inr(-v)}');
+        ? BlStatusPill.grey('Over ${dayBookMoney(v)}')
+        : BlStatusPill.red('Short ${dayBookMoney(-v)}');
   }
 
   @override
@@ -136,7 +137,7 @@ class DayBookHistoryScreen extends ConsumerWidget {
                         Semantics(
                           button: true,
                           label:
-                              '${dayBookDateLabel(r.date)}, ${r.isClosed ? 'closing ${Money.inr(r.closingBalance)}' : 'not closed yet'}. Open',
+                              '${dayBookDateLabel(r.date)}, ${r.isClosed ? 'closing ${dayBookMoney(r.closingBalance)}' : 'not closed yet'}. Open',
                           excludeSemantics: true,
                           child: BlTap(
                             onTap: () {
@@ -196,7 +197,7 @@ class DayBookHistoryScreen extends ConsumerWidget {
                                         CrossAxisAlignment.end,
                                     children: [
                                       Text(
-                                          Money.inr(r.isClosed
+                                          dayBookMoney(r.isClosed
                                               ? r.closingBalance
                                               : r.openingBalance),
                                           style: Bl.tight(14.5,

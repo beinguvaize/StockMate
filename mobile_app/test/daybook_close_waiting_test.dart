@@ -763,8 +763,13 @@ void main() {
     server.down.add('day_book_late_cash');
     await slide(t);
     expect(lock, findsNothing);
-    expect(find.byType(SnackBar), findsOneWidget);
+    expect(find.text('The cash that arrived after the close could not be read, so the day was not closed. '
+        'Check your internet and press Try again.'), findsOneWidget);
     expect(find.textContaining('This day cannot be closed until'), findsOneWidget);
+    for (final e in find.ancestor(of: find.text('Try again'), matching: find.byType(BlTap)).evaluate()) {
+      expect(e.size!.height, greaterThanOrEqualTo(48));
+      expect(e.size!.width, greaterThanOrEqualTo(48));
+    }
     expect([server.saved, server.posted], [isEmpty, isEmpty]);
     server.down.clear();
     await t.pump(const Duration(seconds: 10)); // the message goes
@@ -774,6 +779,62 @@ void main() {
     await press(t, lock);
     expect(server.saved.single, containsPair('closing_balance', 1200));
     expect(server.posted, isEmpty);
+  });
+
+  group('a closed day: the difference that was saved', () {
+    void closed(Map<String, dynamic> row) => server.day.addAll({
+          'opening_balance': 11079.5, 'closing_balance': 11079.5, 'physical_cash': 12000, 'variance': 920.5, 'is_closed': true, ...row,
+        });
+
+    check('a bill of the day arrives after the close: the same difference, and the closing then', (t) async {
+      closed({});
+      server.bill('SAL-LATE', 129.8, 129.8);
+      await open(t, []);
+      expect(find.text('₹11,209.30'), findsWidgets); // the book now
+      expect(find.text('Cash over · + ₹920.50'), findsOneWidget);
+      expect(find.text('saved'), findsOneWidget);
+      expect(amount('790.70'), findsNothing);
+      expect(find.text('Book balance was ₹11,079.50 when this day was closed'), findsOneWidget);
+    });
+
+    check('nothing came since: no second closing', (t) async {
+      closed({});
+      await open(t, []);
+      expect(find.text('Cash over · + ₹920.50'), findsOneWidget);
+      expect(amount('when this day was closed'), findsNothing);
+    });
+
+    check('balanced then: still balanced', (t) async {
+      closed({'physical_cash': 11079.5, 'variance': 0});
+      server.bill('SAL-LATE', 129.8, 129.8);
+      await open(t, []);
+      expect(find.text('Balanced · no difference'), findsOneWidget);
+      expect(amount('Book balance was ₹11,079.50'), findsOneWidget);
+    });
+
+    check('a count and no saved difference: against the closing then', (t) async {
+      closed({'variance': null});
+      server.bill('SAL-LATE', 129.8, 129.8);
+      await open(t, []);
+      expect(find.text('Cash over · + ₹920.50'), findsOneWidget);
+    });
+
+    check('closed without a count: nothing to compare', (t) async {
+      closed({'physical_cash': null, 'variance': null});
+      server.bill('SAL-LATE', 129.8, 129.8);
+      await open(t, []);
+      expect(find.text('No cash count was saved for this day.'), findsOneWidget);
+      expect(amount('when this day was closed'), findsNothing);
+    });
+
+    check('History has the same saved figures, to the paisa', (t) async {
+      closed({});
+      server.bill('SAL-LATE', 129.8, 129.8);
+      await open(t, []);
+      await press(t, find.bySemanticsLabel('Day Book history'));
+      expect(find.text('Over ₹920.50'), findsOneWidget);
+      expect(find.text('₹11,079.50'), findsOneWidget);
+    });
   });
 
   check('a slow answer about late cash is waited for, never closed without', (t) async {

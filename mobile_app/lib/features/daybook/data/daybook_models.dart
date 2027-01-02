@@ -144,6 +144,9 @@ class DayBookLedger {
   final double? savedPhysicalCash;
   final double? savedVariance;
 
+  /// The closing a closed day was saved with; [closingBal] is the book as it reads now.
+  final double? savedClosing;
+
   /// What a day nobody opened starts with; null when no day before it was
   /// closed, or it could not be worked out.
   final CarriedOpening? carried;
@@ -197,6 +200,7 @@ class DayBookLedger {
     required this.hasOpening,
     this.savedPhysicalCash,
     this.savedVariance,
+    this.savedClosing,
     this.carried,
     this.carriedWaits,
     this.carriedHeld = false,
@@ -206,6 +210,17 @@ class DayBookLedger {
     this.stamp,
     this.dayUnknown = false,
   });
+
+  /// Counted against the book on the day it was closed, as the server posted it: what
+  /// reached the day's book since is late cash of the next day. Null without a count.
+  double? get closedVariance => !isLocked || savedPhysicalCash == null
+      ? null
+      : savedVariance ?? (savedClosing == null ? null : addUp([savedPhysicalCash!, -savedClosing!]));
+
+  /// The closing then, when the book reads otherwise now; null for nothing to say.
+  double? get closingWas => closedVariance == null || savedClosing == null || addUp([savedClosing!, -closingBal]) == 0
+      ? null
+      : savedClosing;
 
   int get txCount => entries.length;
   bool get isDeficit => closingBal < 0;

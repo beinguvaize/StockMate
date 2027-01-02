@@ -83,8 +83,10 @@ String _clock(DateTime dt) {
 }
 
 /// How the counted cash compares with the book: (words, colour, balanced).
-(String, Color, bool) _countVerdict(double counted, double book) {
-  final diff = addUp([counted, -book]); // in whole paise
+(String, Color, bool) _countVerdict(double counted, double book) =>
+    _differenceVerdict(addUp([counted, -book])); // in whole paise
+
+(String, Color, bool) _differenceVerdict(double diff) {
   if (diff == 0) return ('Balanced · no difference', _greenDeep, true);
   return diff > 0
       ? ('Cash over · + ${dayBookMoney(diff)}', Bl.blue, false)
@@ -563,10 +565,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                     if (ledger.carriedHeld) await _sendHeld();
                     if (mounted) ref.invalidate(dayLedgerProvider(date));
                   },
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 10, bottom: 2),
-                    child: Text(ledger.carriedHeld ? SyncStrings.sendNow : 'Try again', style: Bl.tight(14, w: FontWeight.w600)),
-                  ),
+                  child: _tapWords(ledger.carriedHeld ? SyncStrings.sendNow : 'Try again'),
                 ),
               ],
             ),
@@ -779,9 +778,12 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
     // Read again after a save: the closing shown is from before it.
     final reading = ref.read(dayLedgerProvider(date)).isLoading;
     // Not against a closing that may lack the late cash.
-    final verdict = counted == null || ledger.lateUnread
-        ? null
-        : _countVerdict(counted, ledger.closingBal);
+    final closed = ledger.closedVariance; // a closed day: what was saved
+    final verdict = ledger.isLocked
+        ? (closed == null ? null : _differenceVerdict(addUp([closed])))
+        : counted == null || ledger.lateUnread
+            ? null
+            : _countVerdict(counted, ledger.closingBal);
     final saved = counted != null &&
         ledger.savedPhysicalCash != null &&
         (counted - ledger.savedPhysicalCash!).abs() < 0.005;
@@ -928,6 +930,12 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
           ],
         ),
       ),
+      if (ledger.closingWas case final was?)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+          child: Text('Book balance was ${dayBookMoney(was)} when this day was closed',
+              style: Bl.inter(12.5, c: Bl.body)),
+        ),
       if (explained != null)
         Padding(
           padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
@@ -1047,9 +1055,17 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
   /// Reads the day again; says so meanwhile, as the old figures stay.
   Widget _tryAgain(String date, bool reading) => BlTap(
         onTap: reading ? null : () => ref.invalidate(dayLedgerProvider(date)),
-        child: Padding(
-          padding: const EdgeInsets.only(top: 10, bottom: 2),
-          child: Text(reading ? 'Reading the day…' : 'Try again', style: Bl.tight(14, w: FontWeight.w600)),
+        child: _tapWords(reading ? 'Reading the day…' : 'Try again'),
+      );
+
+  /// Words to press, with room for a finger (48 each way).
+  static Widget _tapWords(String words) => ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 96, minHeight: 48),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          widthFactor: 1,
+          heightFactor: 1,
+          child: Text(words, style: Bl.tight(14, w: FontWeight.w600)),
         ),
       );
 
