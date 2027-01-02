@@ -14,7 +14,7 @@ import 'package:mobile_app/core/database/sync_status_pill.dart' show connectivit
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/sync/bill_sender.dart';
 import 'package:mobile_app/core/sync/sync_control.dart';
-import 'package:mobile_app/core/sync/sync_modes.dart';
+import 'package:mobile_app/core/sync/shop_sync_settings.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart';
 import 'package:mobile_app/features/sales/data/models/sale.dart';
 import 'package:mobile_app/features/sales/presentation/sales_screen.dart';
@@ -78,9 +78,12 @@ void main() {
       return c.read(billFollowUpCountProvider.future);
     }
 
-    Future<Map<String, bool>> onPhone() {
-      c.invalidate(billsOnPhoneProvider);
-      return c.read(billsOnPhoneProvider.future);
+    Future<BillOnPhone?> onPhone() async {
+      c.invalidate(billOnPhoneProvider);
+      final sub = c.listen(billOnPhoneProvider('SAL-1').future, (_, _) {});
+      final v = await sub.read();
+      sub.close();
+      return v;
     }
 
     test('held: 2 jobs, 1 of them only the amount received on that bill', () async {
@@ -89,9 +92,10 @@ void main() {
       expect(await svc.pendingCount(), 2);
       expect(await svc.waitingBillCount(), 1);
       expect(await followUps(), 1);
-      expect(await onPhone(), {'SAL-1': true});
+      expect(await onPhone(), BillOnPhone.held);
       final r = await c.read(syncActionsProvider).syncNow();
-      expect((r.left, r.head), (0, null), reason: 'nothing else is owed');
+      expect((r.left, r.held, r.head), (0, 1, null), reason: 'nothing else is owed');
+      expect(r.clear, isFalse, reason: 'the bill has not reached the server');
       expect(net.calls, isEmpty, reason: 'Sync now does not send a held bill');
     });
 
@@ -100,7 +104,7 @@ void main() {
       await sell('SAL-1');
       expect(await svc.pendingCount(), 2);
       expect(await followUps(), 1);
-      expect(await onPhone(), {'SAL-1': false});
+      expect(await onPhone(), BillOnPhone.owed);
       expect((await c.read(syncActionsProvider).syncNow()).left, 1);
     });
 
@@ -122,7 +126,8 @@ void main() {
       await svc.sync(force: true);
       expect(await svc.failedCount(), 1);
       expect(await followUps(), 0);
-      expect(await onPhone(), isEmpty);
+      expect(await onPhone(), BillOnPhone.refused);
+      expect((await c.read(syncActionsProvider).syncNow()).clear, isFalse);
     });
 
     test('sent: nothing is left', () async {
@@ -131,14 +136,15 @@ void main() {
       await svc.flushWaitingBills();
       expect(await svc.pendingCount(), 0);
       expect(await followUps(), 0);
-      expect(await onPhone(), isEmpty);
+      expect(await onPhone(), BillOnPhone.sent);
+      expect((await c.read(syncActionsProvider).syncNow()).clear, isTrue);
     });
   });
 
   group('the line under the bill in the sales list', () {
     Future<(String, Color?)> line(WidgetTester t,
         {String state = 'pending',
-        Map<String, bool> onPhone = const {'SAL-1': true},
+        BillOnPhone? onPhone = BillOnPhone.held,
         SendBillsMode mode = SendBillsMode.endOfDay,
         DateTime? next,
         bool sending = false,
@@ -147,7 +153,9 @@ void main() {
       await t.pumpWidget(ProviderScope(
         key: UniqueKey(),
         overrides: [
-          billsOnPhoneProvider.overrideWith((ref) => Stream.value(onPhone)),
+          billOnPhoneProvider.overrideWith((ref, id) => Stream.value(onPhone)),
+          shopSyncSettingsProvider
+              .overrideWith((ref) => Stream.value(ShopSyncSettings(sendBillsMode: mode))),
           billSenderProvider
               .overrideWith((ref) => _Sender(svc, mode, next: next, sending: sending)),
           connectivityProvider.overrideWith((ref) =>
@@ -173,18 +181,33 @@ void main() {
       expect(await line(t, offline: true), ('Waiting to send · no internet', Bl.amberDeep));
     });
 
-    testWidgets('while it is being sent, and until the list is read again: Syncing', (t) async {
-      expect(await line(t, onPhone: {'SAL-1': false}, sending: true), ('Syncing', Bl.amberDeep));
-      expect(await line(t, onPhone: {}), ('Syncing', Bl.amberDeep));
+    testWidgets('being sent, or sent and the list not read again yet: Syncing', (t) async {
+      expect(await line(t, sending: true), ('Syncing', Bl.amberDeep));
+      expect(await line(t, onPhone: BillOnPhone.owed, sending: true), ('Syncing', Bl.amberDeep));
+      expect(await line(t, onPhone: BillOnPhone.sent), ('Syncing', Bl.amberDeep));
+    });
+
+    const red = ('Not sent · tap to retry', Bl.red);
+
+    testWidgets('refused, and the list still says pending: red', (t) async {
+      for (final m in SendBillsMode.values) {
+        expect(await line(t, mode: m, onPhone: BillOnPhone.refused), red);
+        expect(await line(t, mode: m, onPhone: BillOnPhone.refused, sending: true), red);
+      }
+    });
+
+    testWidgets('held, but the setting is now At once and nothing is being sent: red', (t) async {
+      expect(await line(t, mode: SendBillsMode.atOnce), red);
+      expect(await line(t, mode: SendBillsMode.atOnce, offline: true), red);
     });
 
     testWidgets('refused, or not sent for want of internet: red, as before', (t) async {
-      const red = ('Not sent · tap to retry', Bl.red);
       expect(await line(t, state: 'refused'), red);
-      expect(await line(t, state: 'refused', onPhone: {}), red);
-      expect(await line(t, mode: SendBillsMode.atOnce, onPhone: {'SAL-1': false}, offline: true), red);
+      expect(await line(t, mode: SendBillsMode.atOnce, onPhone: BillOnPhone.owed, offline: true), red);
       // Left from "At once" when the shop changed to a later send.
-      expect(await line(t, onPhone: {'SAL-1': false}), red);
+      expect(await line(t, onPhone: BillOnPhone.owed), red);
+      // Withdrawn.
+      expect(await line(t, onPhone: null), red);
     });
   });
 }

@@ -381,6 +381,25 @@ void main() {
       expect(text(tester, 'sync-sheet-outcome'), SyncStrings.allSent);
     });
 
+    testUi('Sync now with a bill still held never says everything was sent', (tester) async {
+      actions.syncResult = const SyncNowResult(left: 0, held: 1, clear: false, reached: true);
+      await openSheet(tester, base(owner, lastRefresh: t0));
+      await tester.tap(find.byKey(const Key('sync-sheet-sync-now')));
+      await tester.pump();
+      await tester.pump();
+      expect(text(tester, 'sync-sheet-outcome'), '1 bill waiting.');
+      expect(find.text(SyncStrings.allSent), findsNothing);
+    });
+
+    testUi('Sync now with a change the server refused: not everything was sent', (tester) async {
+      actions.syncResult = const SyncNowResult(left: 0, clear: false, reached: true);
+      await openSheet(tester, base(owner, lastRefresh: t0));
+      await tester.tap(find.byKey(const Key('sync-sheet-sync-now')));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text(SyncStrings.allSent), findsNothing);
+    });
+
     testUi('changes still waiting after Sync now: the reason with its code', (tester) async {
       actions.syncResult = SyncNowResult(
           left: 2, reached: true, head: SyncActions.queuedCode(null));

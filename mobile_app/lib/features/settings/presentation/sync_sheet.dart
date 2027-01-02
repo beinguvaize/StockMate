@@ -204,8 +204,10 @@ class _SyncSheetState extends ConsumerState<SyncSheet> {
               '${plainMessage(r.head!, noun: 'change', checkWhere: 'Sales on this phone')}');
         } else if (!r.reached) {
           _outcome = const _Done(SyncStrings.refreshFailed);
-        } else if (r.left == 0) {
+        } else if (r.clear) {
           _outcome = const _Done(SyncStrings.allSent);
+        } else if (r.held > 0) {
+          _outcome = _Done('${SyncStrings.billsWaiting(r.held)}.');
         }
       });
     } catch (e, st) {

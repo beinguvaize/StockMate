@@ -298,19 +298,40 @@ Selectable<int> _followUps(AppDatabase db) => db
 final billFollowUpCountProvider = StreamProvider<int>(
     (ref) => _followUps(ref.watch(databaseProvider)).watchSingle());
 
-/// Bills made here that the server does not have yet, by sale id: true when
-/// held on purpose (Send my bills), false when owed to the network.
-final billsOnPhoneProvider = StreamProvider<Map<String, bool>>((ref) {
+/// Where a bill made here stands in this phone's outbox.
+enum BillOnPhone {
+  /// Kept on purpose (Send my bills).
+  held,
+
+  /// Owed to the network.
+  owed,
+
+  /// The server said no.
+  refused,
+
+  /// The server has it.
+  sent,
+}
+
+/// Null: there is no live job for the bill (withdrawn, or not made here).
+final billOnPhoneProvider = StreamProvider.autoDispose.family<BillOnPhone?, String>((ref, saleId) {
   final db = ref.watch(databaseProvider);
   return db
       .customSelect(
-          "SELECT json_extract(payload, '\$.p_id') AS id, target_table AS t FROM sync_mutations "
-          "WHERE rpc_name = 'process_sale' AND status IN ('PENDING','PROCESSING')",
+          "SELECT status AS s, target_table AS t FROM sync_mutations "
+          "WHERE rpc_name = 'process_sale' AND json_extract(payload, '\$.p_id') = ? "
+          "ORDER BY id DESC LIMIT 1",
+          variables: [Variable.withString(saleId)],
           readsFrom: {db.syncMutations})
-      .watch()
-      .map((rows) => {
-            for (final r in rows)
-              r.readNullable<String>('id') ?? '': r.read<String>('t') == SyncService.kWaitingSaleTable
+      .watchSingleOrNull()
+      .map((r) => switch (r?.read<String>('s')) {
+            JobStatus.pending || JobStatus.processing =>
+              r!.read<String>('t') == SyncService.kWaitingSaleTable
+                  ? BillOnPhone.held
+                  : BillOnPhone.owed,
+            JobStatus.failed => BillOnPhone.refused,
+            JobStatus.success => BillOnPhone.sent,
+            _ => null,
           });
 });
 
@@ -322,10 +343,17 @@ final syncBusyProvider = StateProvider<bool>((ref) => false);
 
 /// What a Sync now came to, when it did not throw.
 class SyncNowResult {
-  const SyncNowResult({required this.left, required this.reached, this.head});
+  const SyncNowResult(
+      {required this.left, required this.reached, this.head, this.held = 0, this.clear = true});
 
   /// Changes still owed to the network afterwards (held bills not counted).
   final int left;
+
+  /// Bills held on purpose, still on this phone.
+  final int held;
+
+  /// Nothing at all is left here: no job owed, held or refused.
+  final bool clear;
 
   /// Whether the lists' refresh round reached the server.
   final bool reached;
@@ -349,11 +377,15 @@ class SyncActions {
       await svc.sync(force: true);
       // RealtimeSync logs a failed round and keeps the lists as they were.
       final reached = await _ref.read(realtimeSyncProvider).syncNow();
-      final left = (await svc.pendingCount()) -
-          (await svc.waitingBillCount()) -
-          (await _followUps(svc.db).getSingle());
+      final owed = await svc.pendingCount();
+      final held = await svc.waitingBillCount();
+      final left = owed - held - (await _followUps(svc.db).getSingle());
       return SyncNowResult(
-          left: left < 0 ? 0 : left, reached: reached, head: left > 0 ? await headCode(svc) : null);
+          left: left < 0 ? 0 : left,
+          held: held,
+          clear: owed == 0 && await svc.failedCount() == 0,
+          reached: reached,
+          head: left > 0 ? await headCode(svc) : null);
     } finally {
       busy.state = false;
     }

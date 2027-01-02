@@ -10,8 +10,8 @@ import 'package:mobile_app/core/database/sync_status_pill.dart'
     show connectivityProvider;
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/sync/bill_sender.dart';
+import 'package:mobile_app/core/sync/shop_sync_settings.dart';
 import 'package:mobile_app/core/sync/sync_control.dart';
-import 'package:mobile_app/core/sync/sync_modes.dart';
 import 'package:mobile_app/core/sync/sync_strings.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart';
 import 'package:mobile_app/core/utils/money.dart';
@@ -478,17 +478,23 @@ class UnsentBillLine extends ConsumerWidget {
   /// Null: not a held bill.
   String? _heldWords(WidgetRef ref) {
     if (sale.syncState != 'pending') return null;
-    final bills = ref.watch(billsOnPhoneProvider);
+    final job = ref.watch(billOnPhoneProvider(sale.id));
     final sender = ref.watch(billSenderProvider);
-    final onPhone = bills.valueOrNull;
-    if (onPhone == null) return bills.hasError ? null : SyncStrings.waitingRow;
-    final held = onPhone[sale.id];
-    // Just sent: the list is still being read again.
-    if (held == null) return SyncStrings.syncing;
-    if (!held) {
-      return sender.mode != SendBillsMode.atOnce && sender.isSending
-          ? SyncStrings.syncing
-          : null;
+    // "At once" is also what the sender says before the shop's setting is read.
+    final atOnce = ref.watch(shopSyncSettingsProvider).hasValue &&
+        sender.mode == SendBillsMode.atOnce;
+    if (job.isLoading) return SyncStrings.waitingRow;
+    // The list can be older than the outbox: the outbox decides.
+    switch (job.valueOrNull) {
+      case BillOnPhone.sent:
+        return SyncStrings.syncing; // the list is still being read again
+      case BillOnPhone.refused || null:
+        return null;
+      case BillOnPhone.owed:
+        return sender.isSending ? SyncStrings.syncing : null;
+      case BillOnPhone.held:
+        if (sender.isSending) return SyncStrings.syncing;
+        if (atOnce) return null; // nothing holds it: it should have gone
     }
     if (ref.watch(connectivityProvider).valueOrNull == ConnectivityResult.none) {
       return '${SyncStrings.waitingRow} · ${SyncStrings.noInternet}';
