@@ -24,6 +24,7 @@ import 'package:mobile_app/features/reports/presentation/reports_screen.dart';
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/sales/presentation/sale_type_sheet.dart';
 import 'package:mobile_app/features/sales/presentation/sales_screen.dart';
+import 'package:mobile_app/features/sales/presentation/till_bills_screen.dart';
 import 'dashboard_home.dart';
 export 'dashboard_home.dart' show DashboardHome;
 
@@ -570,11 +571,17 @@ class _AppDrawer extends ConsumerWidget {
                         child: Text(section.label.toUpperCase(),
                             style: Bl.eyebrow),
                       ),
-                      for (final item in section.items)
+                      for (final item in section.items) ...[
                         _DrawerTile(
                           item: item,
                           onTap: () => _navigate(context, item.id, roles: roles),
                         ),
+                        // Board P1: "Till bills" and its count, under Sales
+                        // history, only for a shop with a till.
+                        if (item.id == 'sales')
+                          TillBillsDrawerEntry(
+                              beforeOpen: () => Navigator.pop(context)),
+                      ],
                     ],
                   ],
                 ),
